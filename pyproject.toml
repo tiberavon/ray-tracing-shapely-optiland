@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ray-tracing-shapely-optiland"
-version = "0.1.2"
+version = "0.1.3"
 description = "3D verification of ray_tracing_shapely nonimaging-optics designs via Optiland's non-sequential ray tracer -- scene assembly, notebook-embedded visualization, and ray/run persistence"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -39,9 +39,11 @@ dependencies = [
     # [flows]: the comparison flow (comparison_flow.py) runs on the core's
     # flow machine, which needs transitions (small, pure Python). Found by
     # declared_deps_check when the flow was added.
-    # >=0.4.3: the tests of the revolved trumpet and of the 3D invariants use
-    # the core's field_3d, generators and flow-line designs, new in 0.4.3.
-    "ray-tracing-shapely[radiometry,flows]>=0.4.3",
+    # >=0.4.4: the datum's tests attach elements to a scene axis and export
+    # the assembly (symmetry.add_axis, attach, export_assembly), new in 0.4.4;
+    # the revolved trumpet's and the 3D invariants' tests need 0.4.3's field_3d,
+    # generators and flow-line designs.
+    "ray-tracing-shapely[radiometry,flows]>=0.4.4",
     # 0.6.3 is the oldest release the tests pass on. Later Optiland changed the
     # plane intersection's signature and the self-intersection threshold;
     # geometry.PolygonPlaneGeometry follows whichever it finds.
