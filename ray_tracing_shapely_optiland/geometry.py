@@ -15,9 +15,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ===============================================================================
-GEOMETRY -- for Optiland NSQ: a flat polygon, a cut conic, a spline and an asphere of revolution
+GEOMETRY -- for Optiland NSQ: a flat polygon, a cut conic, a spline and an asphere of revolution,
+an extruded spline,
+a B-spline height field
 ===============================================================================
-Four geometries Optiland lacks. Two are subclasses of the nearest Optiland
+Six geometries Optiland lacks. Two are subclasses of the nearest Optiland
 one that narrow only the aperture test: PolygonPlaneGeometry (below) and
 CutConicGeometry (a conic of revolution with a central hole and/or cut to
 an azimuth range; see its class docstring). The third,
@@ -25,7 +27,13 @@ SplineRevolutionGeometry, is a surface of revolution whose
 meridian is a spline: its own intersection and normals throughout, a
 ConicGeometry subclass only so that the backends' lowering accepts it (see
 its class docstring). The fourth, AsphereRevolutionGeometry, is the even
-asphere of revolution, built the same way.
+asphere of revolution, built the same way. The fifth, ExtrudedSplineGeometry,
+is a spline curve swept along a straight line: the curved face of an
+extruded profile, with its own intersection and normals, a
+FinitePlaneGeometry subclass for the lowering only. The sixth,
+BSplineSurfaceGeometry, is a free-form height field z = S(x, y), a
+tensor-product B-spline, whose hit point and normal are differentiable in its
+control heights under Optiland's TorchBackend.
 
 PolygonPlaneGeometry is a flat surface bounded by an arbitrary simple polygon:
 the end cap an extruded profile needs, which none of Optiland's analytic
@@ -841,6 +849,562 @@ class AsphereRevolutionGeometry(ConicGeometry):
         return np.where(hit, best_t, np.inf), normals, hit, normals_geom
 
 
+class ExtrudedSplineGeometry(FinitePlaneGeometry):
+    """A spline curve in the local (x, z) plane, extruded along local y.
+
+    The curve is the 2D spline glass edge's cubic Hermite spline
+    (core.glass_curves.SplineCurve): through ``points`` (x, z) with unit
+    ``tangents``, each segment's tangents scaled by its chord, over the
+    parameter range ``domain`` (default: the whole spline). The surface is
+    that curve swept over ``-length/2 <= y <= length/2``: the curved face of
+    an extruded profile (a lenticular plate's lenslets, a cylinder lens).
+    Unlike SplineRevolutionGeometry the curve need not be monotonic in
+    anything: any spline the 2D scene traces is accepted.
+
+    Intersection. A ray o + t d meets the surface where its trace on the
+    (x, z) plane meets the curve. Per segment, with the segment's parameter
+    u, that is a root of the cubic g(u) = (x(u) - o_x) d_z - (z(u) - o_z) d_x;
+    then t = ((P(u) - o) . d) / |d_xz|^2 over the (x, z) components, and the
+    hit counts if t > eps and |o_y + t d_y| <= length/2. Roots are bracketed
+    by sign changes on SPLINE_BRACKETS equal sub-intervals of each segment,
+    after a test of the segment's Bezier hull, and refined by
+    SPLINE_HALVINGS bisections. As for the surface of revolution, a ray
+    tangent to the curve within one sub-interval passes. A ray along y
+    (d_xz = 0) runs parallel to the surface and never meets it. The normal
+    is exact: the curve's tangent turned in the (x, z) plane, with no y
+    component.
+
+    Orientation. n_geom is the tangent (dx/du, dz/du) turned to
+    (-dz/du, 0, dx/du); with ``flip`` it is turned the other way. The
+    bridge sets ``flip`` from the profile's stored outward normals, so that
+    n_geom points into the solid (material_back), like every other face.
+
+    Why a FinitePlaneGeometry subclass. As for PolygonPlaneGeometry (module
+    docstring): the backends lower geometry by class and never read the
+    parameters to intersect. The placeholder is the rectangle 2 max|x| by
+    ``length``, and bounding_box() is this class's own (the Bezier hulls of
+    the segments times the length). NumPy only, forward only.
+
+    Attributes:
+        length: The extent along local y.
+        flip: Whether n_geom is turned to the right of the tangent.
+    """
+
+    def __init__(self, points: Sequence[Tuple[float, float]], tangents: Sequence[Tuple[float, float]],
+                 length: float, domain: Optional[Tuple[float, float]] = None, flip: bool = False) -> None:
+        pts = np.asarray(points, dtype=float)
+        tans = np.asarray(tangents, dtype=float)
+        n = pts.shape[0]
+        if pts.ndim != 2 or pts.shape[1] != 2 or n < 2 or tans.shape != pts.shape:
+            raise ValueError("an extruded spline needs at least 2 (x, z) points and one tangent per point.")
+        if not (np.all(np.isfinite(pts)) and np.all(np.isfinite(tans))):
+            raise ValueError("an extruded spline's points and tangents must be finite.")
+        if not length > 0.0:
+            raise ValueError(f"an extruded spline needs a positive length, got {length!r}.")
+        self._pts = pts
+        self._tans = tans / np.linalg.norm(tans, axis=1, keepdims=True)
+        lo, hi = (0.0, float(n - 1)) if domain is None else (float(domain[0]), float(domain[1]))
+        lo, hi = min(lo, hi), max(lo, hi)
+        if not (0.0 <= lo < hi <= n - 1):
+            raise ValueError(f"spline domain must lie in [0, {n - 1}] and not be empty, got {domain!r}.")
+        self.length = float(length)
+        self.flip = bool(flip)
+        self._segments = []                           # (u0, u1, coefficients, Bezier hull)
+        for k in range(int(math.floor(lo)), int(math.ceil(hi))):
+            u0, u1 = max(lo - k, 0.0), min(hi - k, 1.0)
+            if u1 <= u0:
+                continue
+            p0, p1 = pts[k], pts[k + 1]
+            h = float(np.linalg.norm(p1 - p0))
+            if h == 0.0:
+                raise ValueError(f"spline points {k} and {k + 1} coincide.")
+            m0, m1 = self._tans[k] * h, self._tans[k + 1] * h
+            coef = (p0, m0, -3 * p0 - 2 * m0 + 3 * p1 - m1, 2 * p0 + m0 - 2 * p1 + m1)
+            hull = np.array([p0, p0 + m0 / 3.0, p1 - m1 / 3.0, p1])
+            self._segments.append((u0, u1, coef, hull))
+        xs = np.concatenate([seg[3][:, 0] for seg in self._segments])
+        super().__init__(width=2.0 * float(np.max(np.abs(xs))) or 1.0, height=self.length)
+
+    @staticmethod
+    def _eval(coef, u):
+        """(x, z, dx/du, dz/du) of one segment at parameters ``u`` (any shape)."""
+        a, b, c, d = coef
+        u = np.asarray(u, dtype=float)
+        x = a[0] + u * (b[0] + u * (c[0] + u * d[0]))
+        z = a[1] + u * (b[1] + u * (c[1] + u * d[1]))
+        dx = b[0] + u * (2 * c[0] + 3 * u * d[0])
+        dz = b[1] + u * (2 * c[1] + 3 * u * d[1])
+        return x, z, dx, dz
+
+    def curve_at(self, samples: int = 8):
+        """Points (x, z) and unit n_geom (n_x, n_z) along the curve, ``samples``
+        per segment: for checking the surface against a profile's samples."""
+        out_p, out_n = [], []
+        for u0, u1, coef, _ in self._segments:
+            u = np.linspace(u0, u1, samples, endpoint=False)
+            x, z, dx, dz = self._eval(coef, u)
+            out_p.append(np.stack([x, z], axis=1))
+            out_n.append(self._turn(dx, dz))
+        u0, u1, coef, _ = self._segments[-1]
+        x, z, dx, dz = self._eval(coef, np.array([u1]))
+        out_p.append(np.stack([x, z], axis=1))
+        out_n.append(self._turn(dx, dz))
+        return np.concatenate(out_p), np.concatenate(out_n)
+
+    def _turn(self, dx, dz):
+        sign = -1.0 if self.flip else 1.0
+        length = np.hypot(dx, dz)
+        return np.stack([-sign * dz / length, sign * dx / length], axis=1)
+
+    def bounding_box(self, transform):
+        from optiland.nonsequential.components.geometry.base import AABB  # noqa: PLC0415
+
+        t_vec = np.array(transform[0], dtype=float)
+        rot = np.array(transform[1], dtype=float)
+        hull = np.concatenate([seg[3] for seg in self._segments])
+        half = self.length / 2.0
+        corners = np.array([[x, y, z] for x in (hull[:, 0].min(), hull[:, 0].max())
+                            for y in (-half, half) for z in (hull[:, 1].min(), hull[:, 1].max())])
+        world = corners @ rot.T + t_vec
+        return AABB(world.min(axis=0), world.max(axis=0))
+
+    def ray_intersect(self, origins, directions, eps=None):
+        o = np.asarray(origins, dtype=float)
+        d = np.asarray(directions, dtype=float)
+        count = o.shape[0]
+        eps_arr = np.broadcast_to(np.asarray(1e-9 if eps is None else eps, dtype=float), (count,))
+        ox, oy, oz = o[:, 0], o[:, 1], o[:, 2]
+        dx, dy, dz = d[:, 0], d[:, 1], d[:, 2]
+        d2 = dx * dx + dz * dz
+        moving = d2 > 1e-24
+        safe_d2 = np.where(moving, d2, 1.0)
+        half = self.length / 2.0
+        y_tol = 1e-12 * max(1.0, half)
+        best_t = np.full(count, np.inf)
+        best_seg = np.full(count, -1)
+        best_u = np.zeros(count)
+        steps = np.arange(SPLINE_BRACKETS + 1) / SPLINE_BRACKETS
+
+        def g(rays, u, coef):
+            x, z, _, _ = self._eval(coef, u)
+            return (x - ox[rays]) * dz[rays] - (z - oz[rays]) * dx[rays]
+
+        for seg_i, (u0, u1, coef, hull) in enumerate(self._segments):
+            # The hull test: the (x, z) trace meets the hull's box at some t > eps.
+            lo_b, hi_b = hull.min(axis=0), hull.max(axis=0)
+            t_from, t_to = eps_arr.copy(), np.full(count, np.inf)
+            for o_c, d_c, lo_c, hi_c in ((ox, dx, lo_b[0], hi_b[0]), (oz, dz, lo_b[1], hi_b[1])):
+                flat = np.abs(d_c) < 1e-300
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    ta, tb = (lo_c - o_c) / d_c, (hi_c - o_c) / d_c
+                inside = (o_c >= lo_c) & (o_c <= hi_c)
+                t_from = np.maximum(t_from, np.where(flat, np.where(inside, -np.inf, np.inf), np.minimum(ta, tb)))
+                t_to = np.minimum(t_to, np.where(flat, np.where(inside, np.inf, -np.inf), np.maximum(ta, tb)))
+            cand = np.nonzero(moving & (t_from <= t_to * (1 + 1e-12) + 1e-12))[0]
+            if cand.size == 0:
+                continue
+            us = u0 + (u1 - u0) * steps
+            xs, zs, _, _ = self._eval(coef, us)
+            vals = (xs[None, :] - ox[cand, None]) * dz[cand, None] - (zs[None, :] - oz[cand, None]) * dx[cand, None]
+            rays, lo_u, hi_u = _brackets(cand, vals, us)
+            if rays.size == 0:
+                continue
+            u = _bisect(lambda rr, uu: g(rr, uu, coef), rays, lo_u, hi_u)
+            x, z, _, _ = self._eval(coef, u)
+            t = ((x - ox[rays]) * dx[rays] + (z - oz[rays]) * dz[rays]) / safe_d2[rays]
+            ok = (t > eps_arr[rays]) & (np.abs(oy[rays] + t * dy[rays]) <= half + y_tol)
+            rays, u, t = rays[ok], u[ok], t[ok]
+            order = np.lexsort((t, rays))              # each ray's nearest root first
+            rays, u, t = rays[order], u[order], t[order]
+            first = np.r_[True, rays[1:] != rays[:-1]] if rays.size else np.zeros(0, dtype=bool)
+            rays, u, t = rays[first], u[first], t[first]
+            better = t < best_t[rays]
+            rays, u, t = rays[better], u[better], t[better]
+            best_t[rays], best_seg[rays], best_u[rays] = t, seg_i, u
+
+        hit = np.isfinite(best_t)
+        normals_geom = np.zeros((count, 3))
+        normals_geom[:, 2] = 1.0
+        for seg_i, (_, _, coef, _) in enumerate(self._segments):
+            sel = best_seg == seg_i
+            if not np.any(sel):
+                continue
+            _, _, tx, tz = self._eval(coef, best_u[sel])
+            nrm = self._turn(tx, tz)
+            normals_geom[sel, 0], normals_geom[sel, 2] = nrm[:, 0], nrm[:, 1]
+        facing = np.sum(d * normals_geom, axis=1, keepdims=True) > 0.0
+        normals = np.where(facing, -normals_geom, normals_geom)
+        return np.where(hit, best_t, np.inf), normals, hit, normals_geom
+
+
+#: Samples along a ray's stretch through a B-spline surface's box, before the
+#: knot spans add theirs (BSplineSurfaceGeometry).
+BSPLINE_SAMPLES = 16
+#: Samples added per knot span the ray's trace crosses, in x and in y.
+BSPLINE_SAMPLES_PER_SPAN = 4
+#: A trimmed B-spline face: how many roots outside the trim a ray may pass
+#: over before it is taken to miss (the face's extension crossed and recrossed).
+TRIM_PASSES = 8
+
+
+def _bspline_span(t: np.ndarray, p: int, x: np.ndarray) -> np.ndarray:
+    """The knot span k (t[k] <= x < t[k + 1], the last one closed) of each ``x``."""
+    return np.clip(np.searchsorted(t, x, side="right") - 1, p, len(t) - p - 2)
+
+
+def _bspline_local(t: np.ndarray, p: int, x: np.ndarray):
+    """The p + 1 nonzero basis functions at each ``x``: (first index (N,),
+    values (N, p + 1)), The NURBS Book's A2.2, vectorised. Cheaper than the
+    dense basis when the surface has many spans."""
+    x = np.atleast_1d(np.asarray(x, dtype=float))
+    k = _bspline_span(t, p, x)
+    return k - p, _bspline_local_values(t, p, x, k)
+
+
+def _bspline_local_values(t: np.ndarray, p: int, x: np.ndarray, k: np.ndarray) -> np.ndarray:
+    """A2.2 at the given spans: the degree-p functions k - p .. k, (N, p + 1)."""
+    values = np.ones((x.size, 1))
+    left = np.zeros((x.size, p + 1))
+    right = np.zeros((x.size, p + 1))
+    for j in range(1, p + 1):
+        left[:, j] = x - t[k + 1 - j]
+        right[:, j] = t[k + j] - x
+        saved = np.zeros(x.size)
+        new = np.empty((x.size, j + 1))
+        for r in range(j):
+            temp = values[:, r] / (right[:, r + 1] + left[:, j - r])
+            new[:, r] = saved + right[:, r + 1] * temp
+            saved = left[:, j - r] * temp
+        new[:, j] = saved
+        values = new
+    return values
+
+
+def _bspline_local_derivs(t: np.ndarray, p: int, x: np.ndarray, nd: int):
+    """The p + 1 nonzero basis functions at each ``x`` and their derivatives up
+    to order ``nd``: (first index (N,), values (N, nd + 1, p + 1)). Order r is
+    the degree p - r functions of the span, raised r times by
+    N'_i,m = m / (t_i+m - t_i) N_i,m-1 - m / (t_i+m+1 - t_i+1) N_i+1,m-1."""
+    x = np.atleast_1d(np.asarray(x, dtype=float))
+    k = _bspline_span(t, p, x)
+    out = np.zeros((x.size, nd + 1, p + 1))
+    for r in range(min(nd, p) + 1):
+        d = np.zeros((x.size, p + 2))
+        d[:, r:p + 1] = _bspline_local_values(t, p - r, x, k)     # functions k - (p - r) .. k
+        for m in range(p - r + 1, p + 1):
+            new = np.zeros_like(d)
+            for col in range(p + 1):
+                i = k - p + col
+                a, b = t[i + m] - t[i], t[i + m + 1] - t[i + 1]
+                new[:, col] = (np.where(a != 0.0, m / np.where(a != 0.0, a, 1.0), 0.0) * d[:, col]
+                               - np.where(b != 0.0, m / np.where(b != 0.0, b, 1.0), 0.0) * d[:, col + 1])
+            d = new
+        out[:, r] = d[:, :p + 1]
+    return k - p, out
+
+
+def _is_tensor(value) -> bool:
+    return type(value).__module__.split(".")[0] == "torch"
+
+
+def _like(values: np.ndarray, ref):
+    """``values`` as an array of the same kind as ``ref``: a NumPy array, or a
+    tensor of ``ref``'s dtype and device, outside any autograd graph."""
+    return ref.new_tensor(values) if _is_tensor(ref) else values
+
+
+class BSplineSurfaceGeometry(FinitePlaneGeometry):
+    """A height field z = S(x, y), a tensor-product B-spline over a rectangle, in the local frame.
+
+    The surface is the library's ``optical_elements.freeform.BSplineSurface``,
+    read from its dict (``from_dict``):
+    S(x, y) = sum_ij c_ij N_i,p(x) N_j,q(y) on clamped knots, over
+    [x0, x1] x [y0, y1], the knots' ranges.
+
+    Intersection (C-BRIDGE-20). A ray o + t d meets the surface where
+    f(t) = o_z + t d_z - S(o_x + t d_x, o_y + t d_y) = 0, with (x, y) in the
+    rectangle. The ray's stretch through the box [x0, x1] x [y0, y1] x
+    [min c, max c] (the surface lies in it, by the convex-hull property) is
+    sampled at BSPLINE_SAMPLES points plus BSPLINE_SAMPLES_PER_SPAN per knot
+    span its trace on (x, y) crosses there, in x and in y (rays grouped by
+    that count, each group sampled at its largest); the first sign change is bisected SPLINE_HALVINGS times, in
+    NumPy, detached. Two roots between neighbouring samples (a ray grazing the
+    surface) are not seen: a grazing ray passes.
+
+    Trim. With ``trim`` (a simple polygon of (x, y) points, inside the
+    rectangle) the face is the surface over the polygon only: a root whose
+    (x, y) is outside it is passed over and the search goes on beyond it (up
+    to TRIM_PASSES roots), and the box above is the polygon's bounds. Two
+    trimmed height fields over one outline, meeting on it, close a lens.
+
+    Gradients. The heights may be a backend tensor (``requires_grad``). The
+    bisected root t0 is then followed by one Newton step in Optiland's
+    backend, t = t0 - f(t0) / f'(t0), where f(t0) carries the graph: the
+    heights through S(x0, y0), and the ray's origin and direction through
+    the first-order terms S_x (x - x0) + S_y (y - y0), with (x0, y0) the
+    detached root. Its value is t0 to round-off; its derivative is the
+    implicit-function theorem's, exact at the root. The normal is built the
+    same way, from S_x and S_y at the root carried to the hit by the second
+    derivatives. Under NumpyBackend every array is NumPy.
+
+    Orientation. n_geom is (-S_x, -S_y, 1) / |.|, towards +z; with ``flip``
+    it is turned to -z. A solid sets ``flip`` so n_geom points into it.
+
+    Why a FinitePlaneGeometry subclass. As for PolygonPlaneGeometry (module
+    docstring): the lowering recognises geometry by class and never reads
+    the parameters to intersect; the placeholder is the rectangle about the
+    local origin covering the domain, and bounding_box() is this class's
+    own (the domain times the heights' range).
+
+    Attributes:
+        knots_x, knots_y: The clamped knot vectors (NumPy).
+        degree: (p, q).
+        heights: The control heights, NumPy or a backend tensor.
+        domain: ((x0, x1), (y0, y1)).
+        flip: Whether n_geom points to -z.
+        trim: The trim outline (m, 2), or None.
+    """
+
+    def __init__(self, knots_x, knots_y, heights, degree: Tuple[int, int] = (3, 3), flip: bool = False,
+                 trim=None) -> None:
+        p, q = (int(v) for v in degree)
+        tx, ty = np.asarray(knots_x, dtype=float), np.asarray(knots_y, dtype=float)
+        for t, k, axis in ((tx, p, "x"), (ty, q, "y")):
+            if k < 1 or t.ndim != 1 or len(t) < 2 * k + 2 or np.any(np.diff(t) < 0.0) or t[-1] <= t[0] \
+                    or np.any(t[:k + 1] != t[0]) or np.any(t[-k - 1:] != t[-1]):
+                raise ValueError(f"the {axis} knots must be clamped and non-decreasing for degree {k}.")
+        shape = (len(tx) - p - 1, len(ty) - q - 1)
+        c = heights if _is_tensor(heights) else np.asarray(heights, dtype=float)
+        if tuple(c.shape) != shape:
+            raise ValueError(f"the knots and degrees need {shape} control heights, got {tuple(c.shape)}.")
+        self.knots_x, self.knots_y, self.degree, self.heights = tx, ty, (p, q), c
+        self.flip = bool(flip)
+        self.domain = ((float(tx[0]), float(tx[-1])), (float(ty[0]), float(ty[-1])))
+        self._breaks = (np.unique(tx), np.unique(ty))
+        self.trim, self._trim_polygon = None, None
+        if trim is not None:
+            import shapely  # noqa: PLC0415
+
+            outline = np.asarray(trim, dtype=float)
+            polygon = shapely.Polygon(outline) if outline.ndim == 2 and outline.shape[1] == 2 and len(outline) >= 3 \
+                else None
+            if polygon is None or not polygon.is_valid or polygon.area <= 0.0:
+                raise ValueError("the trim must be a simple polygon of at least three (x, y) points.")
+            (bx0, by0, bx1, by1), (dx0, dx1), (dy0, dy1) = polygon.bounds, *self.domain
+            tol = 1e-9 * max(1.0, abs(dx0), abs(dx1), abs(dy0), abs(dy1))
+            if bx0 < dx0 - tol or bx1 > dx1 + tol or by0 < dy0 - tol or by1 > dy1 + tol:
+                raise ValueError(f"the trim {polygon.bounds} leaves the surface's rectangle {self.domain}.")
+            shapely.prepare(polygon)
+            self.trim, self._trim_polygon = outline, polygon
+        super().__init__(width=2.0 * max(abs(tx[0]), abs(tx[-1])), height=2.0 * max(abs(ty[0]), abs(ty[-1])))
+
+    @classmethod
+    def from_dict(cls, d, heights=None, flip: bool = False, trim=None) -> "BSplineSurfaceGeometry":
+        """From the library's dict (``BSplineSurface.to_dict``); ``heights``, if
+        given (a tensor to optimise), replaces the dict's."""
+        if d.get("type") != "bspline_sag":
+            raise ValueError(f"not a 'bspline_sag' surface: type {d.get('type')!r}.")
+        return cls(d["knots_x"], d["knots_y"], d["heights"] if heights is None else heights,
+                   tuple(d["degree"]), flip=flip, trim=trim)
+
+    def _xy_box(self):
+        """The (x, y) box a hit can be in: the rectangle, or the trim's bounds."""
+        if self._trim_polygon is None:
+            return self.domain
+        bx0, by0, bx1, by1 = self._trim_polygon.bounds
+        return (bx0, bx1), (by0, by1)
+
+    def in_trim(self, x, y) -> np.ndarray:
+        """Whether (x, y) is on the face: inside the trim or on its outline (everywhere when untrimmed)."""
+        x, y = np.atleast_1d(np.asarray(x, dtype=float)), np.atleast_1d(np.asarray(y, dtype=float))
+        if self._trim_polygon is None:
+            return np.ones(np.broadcast(x, y).shape, dtype=bool)
+        import shapely  # noqa: PLC0415
+
+        return shapely.intersects_xy(self._trim_polygon, x, y)
+
+    def _heights_np(self) -> np.ndarray:
+        from optiland.backend.utils import to_numpy  # noqa: PLC0415
+
+        return np.asarray(to_numpy(self.heights.detach() if _is_tensor(self.heights) else self.heights),
+                          dtype=float)
+
+    def sag(self, x, y, dx: int = 0, dy: int = 0) -> np.ndarray:
+        """S or a partial derivative at (x, y), NumPy, detached; points clipped to the domain."""
+        (x0, x1), (y0, y1) = self.domain
+        x = np.clip(np.atleast_1d(np.asarray(x, dtype=float)), x0, x1)
+        y = np.clip(np.atleast_1d(np.asarray(y, dtype=float)), y0, y1)
+        p, q = self.degree
+        if dx == 0 and dy == 0:
+            ix, vx = _bspline_local(self.knots_x, p, x)
+            iy, vy = _bspline_local(self.knots_y, q, y)
+        else:
+            ix, vx = _bspline_local_derivs(self.knots_x, p, x, dx)
+            iy, vy = _bspline_local_derivs(self.knots_y, q, y, dy)
+            vx, vy = vx[:, dx], vy[:, dy]
+        return np.einsum("ka,kab,kb->k", vx, self._block(self._heights_np(), ix, iy), vy)
+
+    def _block(self, heights, ix, iy):
+        """Each point's (p + 1) x (q + 1) control heights (indexing a tensor keeps its graph)."""
+        p, q = self.degree
+        return heights[(ix[:, None, None] + np.arange(p + 1)[None, :, None]),
+                       (iy[:, None, None] + np.arange(q + 1)[None, None, :])]
+
+    def bounding_box(self, transform):
+        from optiland.nonsequential.components.geometry.base import AABB  # noqa: PLC0415
+
+        t_vec = np.array(transform[0], dtype=float)
+        rot = np.array(transform[1], dtype=float)
+        c = self._heights_np()
+        (x0, x1), (y0, y1) = self._xy_box()
+        corners = np.array([[x, y, z] for x in (x0, x1) for y in (y0, y1) for z in (c.min(), c.max())])
+        world = corners @ rot.T + t_vec
+        return AABB(world.min(axis=0), world.max(axis=0))
+
+    def _first_roots(self, f, o, d, cand, t_from, t_to):
+        """(rays, t): each candidate ray's first root on [t_from, t_to], those that have one."""
+        # Samples per ray: BSPLINE_SAMPLES, and BSPLINE_SAMPLES_PER_SPAN per knot span its trace crosses,
+        # rounded up to a power of two so that rays sampled alike are evaluated together.
+        crossed = np.ones(cand.size, dtype=int)
+        for axis, breaks in enumerate(self._breaks):
+            ends = o[cand, axis][:, None] + np.stack([t_from[cand], t_to[cand]], axis=1) * d[cand, axis][:, None]
+            idx = np.searchsorted(breaks, ends)
+            crossed += np.abs(idx[:, 1] - idx[:, 0])
+        need = BSPLINE_SAMPLES + BSPLINE_SAMPLES_PER_SPAN * crossed
+        group = 2 ** np.ceil(np.log2(np.maximum(need, 2))).astype(int)
+        found_rays, found_lo, found_hi, found_f = [], [], [], []
+        for size in np.unique(group):
+            sub = cand[group == size]
+            steps = np.linspace(0.0, 1.0, int(size))
+            ts = t_from[sub, None] + (t_to - t_from)[sub, None] * steps[None, :]
+            vals = f(np.repeat(sub, steps.size), ts.ravel()).reshape(ts.shape)
+            change = (vals[:, :-1] * vals[:, 1:] <= 0.0)
+            has = change.any(axis=1)
+            k = np.argmax(change, axis=1)[has]
+            found_rays.append(sub[has])
+            found_lo.append(ts[has, k])
+            found_hi.append(ts[has, k + 1])
+            found_f.append(vals[has, k])
+        rays = np.concatenate(found_rays)
+        lo_t, hi_t, f_lo = np.concatenate(found_lo), np.concatenate(found_hi), np.concatenate(found_f)
+        for _ in range(SPLINE_HALVINGS):
+            mid = 0.5 * (lo_t + hi_t)
+            f_mid = f(rays, mid)
+            same = (f_mid > 0.0) == (f_lo > 0.0)
+            lo_t, f_lo = np.where(same, mid, lo_t), np.where(same, f_mid, f_lo)
+            hi_t = np.where(same, hi_t, mid)
+        return rays, 0.5 * (lo_t + hi_t)
+
+    def ray_intersect(self, origins, directions, eps=None):
+        from optiland.backend.utils import to_numpy  # noqa: PLC0415
+
+        o = np.asarray(to_numpy(origins.detach() if _is_tensor(origins) else origins), dtype=float)
+        d = np.asarray(to_numpy(directions.detach() if _is_tensor(directions) else directions), dtype=float)
+        count = o.shape[0]
+        eps_np = np.asarray(to_numpy(eps.detach() if _is_tensor(eps) else (1e-9 if eps is None else eps)),
+                            dtype=float)
+        eps_arr = np.broadcast_to(eps_np, (count,))
+        c = self._heights_np()
+        (bx0, bx1), (by0, by1) = self._xy_box()
+        (x0, x1), (y0, y1) = self.domain
+        lo = np.array([bx0, by0, c.min()])
+        hi = np.array([bx1, by1, c.max()])
+        pad = 1e-12 * max(1.0, float(np.max(np.abs(np.concatenate([lo, hi])))))
+        lo, hi = lo - pad, hi + pad
+
+        # The ray's stretch through the box, t > eps.
+        t_from, t_to = eps_arr.copy(), np.full(count, np.inf)
+        for k in range(3):
+            flat = np.abs(d[:, k]) < 1e-300
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ta, tb = (lo[k] - o[:, k]) / d[:, k], (hi[k] - o[:, k]) / d[:, k]
+            inside = (o[:, k] >= lo[k]) & (o[:, k] <= hi[k])
+            t_from = np.maximum(t_from, np.where(flat, np.where(inside, -np.inf, np.inf), np.minimum(ta, tb)))
+            t_to = np.minimum(t_to, np.where(flat, np.where(inside, np.inf, -np.inf), np.maximum(ta, tb)))
+        cand = np.nonzero(np.isfinite(t_from) & np.isfinite(t_to) & (t_from <= t_to))[0]
+
+        def f(rays, t):
+            x = o[rays, 0] + t * d[rays, 0]
+            y = o[rays, 1] + t * d[rays, 1]
+            return o[rays, 2] + t * d[rays, 2] - self.sag(x, y)
+
+        t0 = np.zeros(count)
+        hit_np = np.zeros(count, dtype=bool)
+        # A root outside the trim is passed over: the search goes on from it, up to TRIM_PASSES times.
+        for _ in range(TRIM_PASSES if self._trim_polygon is not None else 1):
+            if not cand.size:
+                break
+            rays, root = self._first_roots(f, o, d, cand, t_from, t_to)
+            inside = self.in_trim(o[rays, 0] + root * d[rays, 0], o[rays, 1] + root * d[rays, 1])
+            ok = inside & (root > eps_arr[rays])
+            t0[rays[ok]] = root[ok]
+            hit_np[rays[ok]] = True
+            again = ~inside
+            cand = rays[again]
+            t_from = t_from.copy()
+            t_from[cand] = root[again] * (1.0 + 1e-12) + 1e-12
+            cand = cand[t_from[cand] <= t_to[cand]]
+
+        # One Newton step in the backend, carrying the graph (see the class docstring).
+        xr = np.clip(o[:, 0] + t0 * d[:, 0], x0, x1)
+        yr = np.clip(o[:, 1] + t0 * d[:, 1], y0, y1)
+        ix, bx = _bspline_local_derivs(self.knots_x, self.degree[0], xr, 2)
+        iy, by = _bspline_local_derivs(self.knots_y, self.degree[1], yr, 2)
+        block_np = self._block(c, ix, iy)
+
+        def s_np(i, j):
+            return np.einsum("ka,kab,kb->k", bx[:, i], block_np, by[:, j])
+
+        sx, sy = s_np(1, 0), s_np(0, 1)
+        sxx, sxy, syy = s_np(2, 0), s_np(1, 1), s_np(0, 2)
+        heights = self.heights
+        if _is_tensor(heights) or _is_tensor(origins):
+            ref = origins if _is_tensor(origins) else heights
+            heights = heights.to(ref.dtype) if _is_tensor(heights) else _like(heights, ref)
+        else:
+            ref = o
+            origins, directions = o, d
+
+        block = self._block(heights, ix, iy)
+
+        def s_graph(i, j):
+            if _is_tensor(ref):
+                return ((_like(bx[:, i], ref)[:, :, None] * block).sum(axis=1) * _like(by[:, j], ref)).sum(axis=1)
+            return np.einsum("ka,kab,kb->k", bx[:, i], block, by[:, j])
+
+        ox, oy, oz = origins[:, 0], origins[:, 1], origins[:, 2]
+        dx_, dy_, dz_ = directions[:, 0], directions[:, 1], directions[:, 2]
+        t0_b = _like(t0, ref)
+        xg, yg, zg = ox + t0_b * dx_, oy + t0_b * dy_, oz + t0_b * dz_
+        f0 = zg - (s_graph(0, 0) + _like(sx, ref) * (xg - _like(xr, ref)) + _like(sy, ref) * (yg - _like(yr, ref)))
+        fprime = d[:, 2] - sx * d[:, 0] - sy * d[:, 1]
+        fprime = np.where(hit_np & (np.abs(fprime) > 1e-300), fprime, 1.0)
+        t = t0_b - f0 / _like(fprime, ref)
+        xt, yt = ox + t * dx_, oy + t * dy_
+        gx = s_graph(1, 0) + _like(sxx, ref) * (xt - _like(xr, ref)) + _like(sxy, ref) * (yt - _like(yr, ref))
+        gy = s_graph(0, 1) + _like(sxy, ref) * (xt - _like(xr, ref)) + _like(syy, ref) * (yt - _like(yr, ref))
+        sign = -1.0 if self.flip else 1.0
+        if _is_tensor(ref):
+            import torch  # noqa: PLC0415
+
+            n = torch.stack([-gx, -gy, torch.ones_like(gx)], dim=1)
+            n_geom = sign * n / torch.linalg.norm(n, dim=1, keepdim=True)
+            hit = torch.as_tensor(hit_np, device=ref.device)
+            t_out = torch.where(hit, t, torch.full_like(t, float("inf")))
+            up = torch.zeros_like(n_geom)
+            up[:, 2] = 1.0
+            n_geom = torch.where(hit[:, None], n_geom, up)
+            facing = (directions * n_geom).sum(dim=1, keepdim=True) > 0.0
+            normals = torch.where(facing, -n_geom, n_geom)
+            return t_out, normals, hit, n_geom
+        n = np.stack([-gx, -gy, np.ones_like(gx)], axis=1)
+        n_geom = sign * n / np.linalg.norm(n, axis=1, keepdims=True)
+        n_geom = np.where(hit_np[:, None], n_geom, np.array([0.0, 0.0, 1.0]))
+        facing = np.sum(d * n_geom, axis=1, keepdims=True) > 0.0
+        normals = np.where(facing, -n_geom, n_geom)
+        return np.where(hit_np, t, np.inf), normals, hit_np, n_geom
+
+
 def _brackets(rays, vals, us):
     """Sign changes of ``vals`` (rays x samples, NaN where undefined) between
     neighbouring samples ``us``: (ray, u_lo, u_hi) per bracket."""
@@ -863,4 +1427,7 @@ def _bisect(fn, rays, lo, hi):
     return 0.5 * (lo + hi)
 
 
-__all__ = ["PolygonPlaneGeometry", "CutConicGeometry", "SplineRevolutionGeometry", "AsphereRevolutionGeometry"]
+__all__ = [
+    "PolygonPlaneGeometry", "CutConicGeometry", "SplineRevolutionGeometry", "AsphereRevolutionGeometry",
+    "ExtrudedSplineGeometry", "BSplineSurfaceGeometry",
+]

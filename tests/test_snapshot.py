@@ -98,3 +98,51 @@ def test_a_snapshot_is_a_png_of_the_solid_and_its_rays(traced):
     reader.SetMemoryBufferLength(len(png))
     reader.Update()
     assert reader.GetOutput().GetDimensions()[:2] == (320, 200)
+
+
+def test_views_colour_faces_by_height_and_rays_by_angle():
+    """The multi-view helpers: each face coloured by its world z (or its own
+    relief) on one range, each ray by its signed angle, the views rendered off-screen."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from ray_tracing_shapely_optiland.visualization.snapshot import (VIEWS, angle_cmap, colour_by_height,
+                                                                     height_cmap, height_field_actor,
+                                                                     polyline_actor_by_value, segment_angles,
+                                                                     show_views, snapshot_array)
+
+    x, y = np.meshgrid(np.linspace(-1, 1, 11), np.linspace(-1, 1, 11), indexing="ij")
+    z = 0.3 * (x**2 + y**2)
+    z[x**2 + y**2 > 1.0] = np.nan
+    renderer = vtk.vtkRenderer()
+    renderer.SetBackground(1.0, 1.0, 1.0)
+    top = height_field_actor(x, y, z)
+    assert 0 < top.GetMapper().GetInput().GetNumberOfPolys() < 100       # the cells outside the disc left out
+    renderer.AddActor(top)
+    renderer.AddActor(height_field_actor(x, y, np.full_like(x, -0.5)))
+    paths = [np.array([[0.5, 0.0, 1.0], [0.5, 0.0, 0.0], [0.0, 0.0, -0.5]]),
+             np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])]
+    angles = segment_angles(paths)
+    assert angles[0] == pytest.approx(-45.0) and angles[1] == pytest.approx(0.0)
+    renderer.AddActor(polyline_actor_by_value(paths, angles, (-45.0, 45.0)))
+
+    assert colour_by_height(renderer, relative=True) == pytest.approx((0.0, 0.3 * (0.8**2 + 0.6**2)), abs=0.06)
+    lo, hi = colour_by_height(renderer)
+    assert (lo, hi) == pytest.approx((-0.5, 0.3), abs=0.06)
+    assert top.GetMapper().GetLookupTable() is not None
+
+    picture = snapshot_array(renderer, (120, 90), direction=VIEWS["top"][0], view_up=VIEWS["top"][1], parallel=True)
+    assert picture.shape == (90, 120, 3) and (picture < 250).any()       # something drawn on the white
+    fig = show_views(renderer, size=(120, 90), colour_bars=[("z", height_cmap(), (lo, hi)),
+                                                            ("angle (°)", angle_cmap(), (-45.0, 45.0))])
+    assert len(fig.axes) == 6
+
+
+def test_trim_ends_keeps_directions():
+    from ray_tracing_shapely_optiland.visualization.snapshot import segment_angles, trim_ends
+
+    p = [np.array([[0.0, 0.0, 100.0], [0.0, 0.0, 0.0], [0.0, 0.0, -0.5], [-50.0, 0.0, -50.5]])]
+    q = trim_ends(p, first=2.0, last=5.0)[0]
+    assert q[0] == pytest.approx([0.0, 0.0, 2.0]) and np.linalg.norm(q[-1] - q[-2]) == pytest.approx(5.0)
+    assert segment_angles([q])[0] == pytest.approx(segment_angles(p)[0]) == pytest.approx(-45.0)
+    assert trim_ends(p, first=1000.0)[0][0] == pytest.approx(p[0][0])   # a short end left alone

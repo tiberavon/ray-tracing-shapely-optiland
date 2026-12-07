@@ -70,7 +70,18 @@ from optiland.nonsequential.components.geometry.analytic.plane import FinitePlan
 from optiland.nonsequential.components.reflective import ReflectiveComponent
 from optiland.nonsequential.components.refractive import RefractiveComponent
 
-from .geometry import PolygonPlaneGeometry
+from .geometry import ExtrudedSplineGeometry, PolygonPlaneGeometry
+
+#: How far a profile sample may lie from the spline face built for it, and how
+#: far (on 1 - |cos|) its stored normal may turn from the face's (C-BRIDGE-19,
+#: as C-BRIDGE-08 checks a revolved face).
+SAG_TOL = 1e-9
+SLOPE_TOL = 1e-9
+
+#: Points per spline segment in an end cap's outline (and the containment
+#: check's): the cap is a polygon, so between these points it follows the
+#: chord, not the curve (C-BRIDGE-19).
+CAP_SAMPLES_PER_SEGMENT = 8
 
 
 def _require_supported_symmetry(symmetry: Dict[str, Any]) -> None:
@@ -120,13 +131,21 @@ def face_from_span(
     material_overrides: Optional[Dict[str, Any]] = None,
     depth: Optional[float] = None,
     reflectances: Optional[Dict[str, Any]] = None,
+    name: Optional[str] = None,
 ):
     """Build one Optiland NSQ component from one profile.json span.
 
+    A straight span becomes a FinitePlaneGeometry placed on its two points; a
+    spline span (curve type ``spline``) becomes an ExtrudedSplineGeometry
+    built from the curve's own knots and tangents, in the profile frame
+    (identity coordinate system), its n_geom turned into the solid by the
+    stored normals, and every stored sample checked against it
+    (C-BRIDGE-19). Any other curve type is refused by name.
+
     Args:
         span: One entry of profile["spans"] -- must have index_start,
-            index_end (exactly 2 apart; a curved multi-point span is not
-            yet supported), short_label, role, mechanism.
+            index_end (exactly 2 apart for a straight span), short_label,
+            role, mechanism, and for a curved span its ``curve``.
         points: profile["points"].
         normals: profile["normals"].
         symmetry: profile["symmetry"] -- see _require_supported_symmetry
@@ -149,27 +168,37 @@ def face_from_span(
             ReflectiveComponent takes it. profile.json does not record a
             reflectance, and Optiland requires one rather than assuming a
             perfect mirror, so a reflect span without an entry raises.
+        name: The component's name; defaults to the span's short label
+            (build_faces_from_profile passes a distinct one for a repeated
+            label). Overrides and reflectances are still looked up by the
+            short label.
 
     Returns:
-        A RefractiveComponent, ReflectiveComponent, or AbsorbingComponent,
-        named after the span's short_label.
+        A RefractiveComponent, ReflectiveComponent, or AbsorbingComponent.
 
     Raises:
         NotImplementedError: For an unsupported symmetry (see
-            _require_supported_symmetry), or a span spanning more than
-            two points (a curved profile -- not yet supported).
+            _require_supported_symmetry), a curve other than a line or a
+            spline, or a line span with more than two points.
         ValueError: For a span whose declared mechanism this bridge does
-            not recognise -- loud rather than silently dropping the face.
+            not recognise -- loud rather than silently dropping the face --
+            or a spline span whose samples or normals are off the face
+            built for it.
     """
     _require_supported_symmetry(symmetry)
-    if span["index_end"] - span["index_start"] != 2:
-        raise NotImplementedError(
-            f"Span {span['short_label']!r} has "
-            f"{span['index_end'] - span['index_start']} points; only "
-            "straight two-point spans are supported today (C-BRIDGE-02)."
-        )
+    kind = _span_curve_type(span)
     depth = symmetry["length"] if depth is None else depth
     material_overrides = material_overrides or {}
+    label = span["short_label"]
+    outside = material_overrides.get(label, VACUUM)
+    name = _span_name(span) if name is None else name
+
+    if kind == "spline":
+        geom = _spline_face(span, points, normals, float(depth))
+        return _component_for_mechanism(
+            span["mechanism"], CoordinateSystem(), geom, outside, interior_material, name,
+            reflectance=(reflectances or {}).get(label),
+        )
 
     p1 = points[span["index_start"]]
     p2 = points[span["index_start"] + 1]
@@ -187,24 +216,108 @@ def face_from_span(
     phi_edge = math.atan2(z2 - z1, x2 - x1)
     cs = CoordinateSystem(x=mid_x, y=0.0, z=mid_z, ry=-phi_edge)
     geom = FinitePlaneGeometry(width=edge_len, height=depth)
-
-    label = span["short_label"]
-    outside = material_overrides.get(label, VACUUM)
     return _component_for_mechanism(
         span["mechanism"],
         cs,
         geom,
         outside,
         interior_material,
-        _span_name(span),
+        name,
         reflectance=(reflectances or {}).get(label),
     )
 
 
+def _span_curve_type(span: Dict[str, Any]) -> str:
+    """``"line"`` or ``"spline"``: the curve types an extruded face is built
+    from. Anything else is refused by name (C-BRIDGE-19)."""
+    curve = span.get("curve") or {"type": "line"}
+    kind = curve.get("type")
+    count = span["index_end"] - span["index_start"]
+    if kind == "line":
+        if count != 2:
+            raise NotImplementedError(
+                f"Span {span['short_label']!r} is a line with {count} points; only "
+                "straight two-point spans are built as lines (C-BRIDGE-02)."
+            )
+        return "line"
+    if kind == "spline":
+        return "spline"
+    raise NotImplementedError(
+        f"Span {span['short_label']!r} is a {kind!r} curve; an extruded face is built from "
+        "lines and splines only (C-BRIDGE-19). Export the edge as a spline, or extend "
+        "face_from_span for it."
+    )
+
+
+def _spline_face(span: Dict[str, Any], points, normals, depth: float) -> ExtrudedSplineGeometry:
+    """The ExtrudedSplineGeometry of a spline span, n_geom into the solid,
+    checked against the span's stored samples and normals (C-BRIDGE-19)."""
+    curve = span["curve"]
+    label = span["short_label"]
+    pts = np.asarray(points[span["index_start"]:span["index_end"]], dtype=float)
+    nrm = np.asarray(normals[span["index_start"]:span["index_end"]], dtype=float)
+    nrm = nrm / np.linalg.norm(nrm, axis=1, keepdims=True)
+
+    def build(flip):
+        return ExtrudedSplineGeometry(curve["points"], curve["tangents"], depth,
+                                      curve.get("domain"), flip=flip)
+
+    geom = build(False)
+    # Each sample probed along its stored normal, from outside: the hit is the
+    # face's distance from the sample, the n_geom there the face's normal.
+    reach = 1e-3 * max(1.0, float(np.ptp(pts, axis=0).max()))
+    o = np.column_stack([pts[:, 0] + reach * nrm[:, 0], np.zeros(len(pts)), pts[:, 1] + reach * nrm[:, 1]])
+    d = np.column_stack([-nrm[:, 0], np.zeros(len(pts)), -nrm[:, 1]])
+    t, _, hit, n_geom = geom.ray_intersect(o - reach * d, d, eps=0.0)
+    # A sample on the curve's end is checked by its distance to the end alone:
+    # there the probe meets the face at its edge, where a root can round away.
+    xz, _ = geom.curve_at(1)
+    at_end = np.min(np.linalg.norm(pts[:, None, :] - xz[None, [0, -1], :], axis=2), axis=1) <= SAG_TOL
+    if not np.all(hit | at_end):
+        k = int(np.argmin(hit | at_end))
+        raise ValueError(f"span {label!r}: sample {k} is not on the spline face built for it.")
+    off = np.where(hit & ~at_end, np.abs(t - 2.0 * reach), 0.0)
+    if off.max() > SAG_TOL:
+        k = int(off.argmax())
+        raise ValueError(f"span {label!r}: sample {k} lies {off[k]:.3g} from the spline face "
+                         f"built for it (sag_tol {SAG_TOL:g}).")
+    inner = hit & ~at_end
+    cos = (n_geom[:, 0] * nrm[:, 0] + n_geom[:, 2] * nrm[:, 1])[inner]
+    if cos.size == 0:
+        raise ValueError(f"span {label!r}: no sample inside the spline to orient its face by.")
+    if np.mean(cos) > 0.0:                        # n_geom must point inwards, against the stored normal
+        geom, cos = build(True), -cos
+    if (1.0 - np.abs(cos)).max() > SLOPE_TOL or cos.max() > 0.0:
+        k = int(np.nonzero(inner)[0][np.argmax(1.0 - np.abs(cos) + (cos > 0.0))])
+        raise ValueError(
+            f"span {label!r}: the stored normal at sample {k} is "
+            f"{math.degrees(math.acos(min(1.0, abs(cos[list(np.nonzero(inner)[0]).index(k)])))):.3g} deg "
+            "from the spline face's "
+            f"(slope_tol {SLOPE_TOL:g}), or points the other way.")
+    return geom
+
+
 def _span_name(span: Dict[str, Any]) -> str:
-    """The component name face_from_span gives a span: its short label, or a
-    positional fallback for an unlabelled one."""
+    """A span's own name: its short label, or a positional fallback for an
+    unlabelled one. A repeated label is made distinct by span_names."""
     return span["short_label"] or f"span_{span['index_start']}"
+
+
+def span_names(profile: Dict[str, Any]) -> List[str]:
+    """The component name of each span, in order: its short label, and for a
+    label already used, the label with ``-2``, ``-3`` ... (F140: a profile may
+    label two spans alike, as a lenticular plate's two rims are; each still
+    gets its own face, never merged into one)."""
+    names: List[str] = []
+    taken = {_span_name(span) for span in profile["spans"]}
+    for span in profile["spans"]:
+        base = _span_name(span)
+        name, k = base, 1
+        while name in names or (name != base and name in taken):
+            k += 1
+            name = f"{base}-{k}"
+        names.append(name)
+    return names
 
 
 def _component_for_mechanism(
@@ -260,7 +373,8 @@ def build_faces_from_profile(
         reflectances: See face_from_span.
 
     Returns:
-        dict mapping each span's short_label to its built component, in
+        dict mapping each span's name (span_names: its short label, made
+        distinct when repeated) to its built component, in
         profile["spans"] order -- pass ``list(result.values())`` to
         ``scene.add_component`` per component, or iterate the dict
         directly to also keep each name. A ``revolve`` profile is built by
@@ -276,7 +390,7 @@ def build_faces_from_profile(
         )
         return components
     return {
-        span["short_label"]: face_from_span(
+        name: face_from_span(
             span,
             profile["points"],
             profile["normals"],
@@ -284,8 +398,9 @@ def build_faces_from_profile(
             interior_material,
             material_overrides=material_overrides,
             reflectances=reflectances,
+            name=name,
         )
-        for span in profile["spans"]
+        for span, name in zip(profile["spans"], span_names(profile))
     }
 
 
@@ -310,13 +425,17 @@ def span_outward_ray(profile: Dict[str, Any], short_label: str, distance: float)
     """
     _require_supported_symmetry(profile["symmetry"])
     span = next(s for s in profile["spans"] if s["short_label"] == short_label)
-    p1 = profile["points"][span["index_start"]]
-    p2 = profile["points"][span["index_start"] + 1]
-    nx, nz = profile["normals"][span["index_start"]]
-
-    x1, _, z1 = _point_to_world(p1, profile["symmetry"])
-    x2, _, z2 = _point_to_world(p2, profile["symmetry"])
-    mid_x, mid_z = (x1 + x2) / 2.0, (z1 + z2) / 2.0
+    if span["index_end"] - span["index_start"] == 2:
+        p1 = profile["points"][span["index_start"]]
+        p2 = profile["points"][span["index_start"] + 1]
+        nx, nz = profile["normals"][span["index_start"]]
+        x1, _, z1 = _point_to_world(p1, profile["symmetry"])
+        x2, _, z2 = _point_to_world(p2, profile["symmetry"])
+        mid_x, mid_z = (x1 + x2) / 2.0, (z1 + z2) / 2.0
+    else:                                          # a curve: its middle sample
+        mid = (span["index_start"] + span["index_end"] - 1) // 2
+        nx, nz = profile["normals"][mid]
+        mid_x, _, mid_z = _point_to_world(profile["points"][mid], profile["symmetry"])
 
     pos_x = mid_x + distance * nx
     pos_z = mid_z + distance * nz
@@ -350,18 +469,23 @@ def _profile_polygon(profile: Dict[str, Any]) -> List[Tuple[float, float]]:
     """The profile's outline as a vertex list, in profile 2D coordinates.
 
     Each straight span contributes its start point; consecutive spans share
-    their end and start points, so this is the closed polygon. Curved spans
-    raise, as everywhere else in this module (C-BRIDGE-02).
+    their end and start points, so this is the closed polygon. A spline span
+    contributes its curve, CAP_SAMPLES_PER_SEGMENT points per segment from
+    its start up to (not including) its end, in the span's own direction
+    (C-BRIDGE-19). Other curves raise, as in face_from_span.
     """
     vertices = []
     for span in profile["spans"]:
-        if span["index_end"] - span["index_start"] != 2:
-            raise NotImplementedError(
-                f"Span {span['short_label']!r} is not a straight two-point span; "
-                "the outline polygon is only defined for straight spans (C-BRIDGE-02)."
-            )
-        a, b = profile["points"][span["index_start"]]
-        vertices.append((float(a), float(b)))
+        start = np.asarray(profile["points"][span["index_start"]], dtype=float)
+        if _span_curve_type(span) == "line":
+            vertices.append((float(start[0]), float(start[1])))
+            continue
+        curve = span["curve"]
+        geom = ExtrudedSplineGeometry(curve["points"], curve["tangents"], 1.0, curve.get("domain"))
+        xz, _ = geom.curve_at(CAP_SAMPLES_PER_SEGMENT)
+        if np.linalg.norm(xz[-1] - start) < np.linalg.norm(xz[0] - start):
+            xz = xz[::-1]
+        vertices.extend((float(a), float(b)) for a, b in xz[:-1])
     return vertices
 
 
@@ -443,6 +567,7 @@ def check_end_cap_crossings(
     *,
     warn: bool = True,
     tol: float = 1e-9,
+    cs: Optional[CoordinateSystem] = None,
 ) -> Dict[str, Any]:
     """Find rays that passed through where an extruded solid's end caps are.
 
@@ -475,6 +600,9 @@ def check_end_cap_crossings(
         warn: Emit a UserWarning when any crossing is found.
         tol: Distance from a cap plane within which an event counts as on
             it rather than across it, in the profile's length unit.
+        cs: The solid's coordinate system (ExtrudedPolygonSolid's ``cs``):
+            events are read in its frame, where the caps are at
+            y = +-length/2. None: the profile frame is the world's.
 
     Returns:
         ``{"crossings": int, "ray_ids": list[int], "flux": float}`` -- the
@@ -495,6 +623,10 @@ def check_end_cap_crossings(
         return {"crossings": 0, "ray_ids": [], "flux": 0.0}
     ev = ev[np.argsort(ev["ray_id"], kind="stable")]
     xyz = np.stack([ev["x"], ev["y"], ev["z"]], axis=1)
+    to_local = np.eye(3)
+    if cs is not None:
+        translation, to_local = _get_transform(cs)
+        xyz = (xyz - translation) @ to_local
 
     same_ray = ev["ray_id"][1:] == ev["ray_id"][:-1]
     starts = xyz[:-1][same_ray]
@@ -504,7 +636,7 @@ def check_end_cap_crossings(
 
     escaped = (ev["event_type"] == "death") & (ev["component_name"] == "escaped")
     esc_pos = xyz[escaped]
-    esc_dir = np.stack([ev["L"][escaped], ev["M"][escaped], ev["N"][escaped]], axis=1)
+    esc_dir = np.stack([ev["L"][escaped], ev["M"][escaped], ev["N"][escaped]], axis=1) @ to_local
     esc_ids = ev["ray_id"][escaped]
     esc_flux = ev["flux"][escaped]
 
@@ -597,14 +729,13 @@ def import_from_optiland(
     points: List[List[float]] = []
     normals: List[List[float]] = []
     lengths: List[float] = []
-    for span in profile["spans"]:
+    for span, name in zip(profile["spans"], span_names(profile)):
         if span["index_end"] - span["index_start"] != 2:
             raise NotImplementedError(
                 f"Span {span['short_label']!r} is not a straight two-point span (C-BRIDGE-02)."
             )
-        name = _span_name(span)
         face = solid.face(name)
-        translation, rotation = _get_transform(face.cs)
+        translation, rotation = _frame_in_solid(solid, face)
         edge_dir, extrude_dir, inward = rotation[:, 0], rotation[:, 1], rotation[:, 2]
         if abs(translation[1]) > in_plane_tol or abs(edge_dir[1]) > in_plane_tol:
             raise ValueError(
@@ -639,6 +770,17 @@ def import_from_optiland(
     profile["normals"] = normals
     profile["symmetry"]["length"] = lengths[0]
     return profile
+
+
+def _frame_in_solid(solid, face):
+    """A face's (translation, rotation) in its solid's own frame, so a solid
+    placed with ``cs`` reads back the same profile as one at the origin."""
+    translation, rotation = _get_transform(face.cs)
+    placed = getattr(solid, "_cs", None)
+    if placed is None:
+        return translation, rotation
+    t_solid, r_solid = _get_transform(placed)
+    return (translation - t_solid) @ r_solid, r_solid.T @ rotation
 
 
 def interior_index(solid: "ExtrudedPolygonSolid", wavelength_um: float = 0.55) -> float:
@@ -757,6 +899,8 @@ class ExtrudedPolygonSolid(CompoundComponent):
         material_overrides: Optional[Dict[str, Any]] = None,
         end_caps: Optional[str] = None,
         reflectances: Optional[Dict[str, Any]] = None,
+        cs: Optional[CoordinateSystem] = None,
+        name_prefix: str = "",
     ) -> None:
         """Build every span's face via build_faces_from_profile.
 
@@ -769,6 +913,17 @@ class ExtrudedPolygonSolid(CompoundComponent):
                 ``"refract"`` or ``"absorb"`` closes them -- see
                 build_end_caps for what each models.
             reflectances: See face_from_span.
+            cs: Where the solid stands (C-BRIDGE-19): the profile's frame
+                (profile (a, b) at (x, 0, z), extruded along y) placed by
+                this coordinate system. Every face and cap is built in that
+                frame and given ``cs`` as its reference, so moving or
+                turning ``cs`` afterwards moves the whole solid. None: the
+                profile frame is the world's, as before.
+            name_prefix: Put before every face's and cap's component name,
+                as the event log shows it: ``f"{name}."`` names them like a
+                RevolvedProfileSolid's (``K.KT``), so two solids from one
+                profile can share a scene, and compare_2d_3d names their
+                hits. ``face()`` still takes the bare name.
 
         Raises:
             ValueError: If ``end_caps`` is not None or one of
@@ -791,11 +946,16 @@ class ExtrudedPolygonSolid(CompoundComponent):
                 raise ValueError(f"span label(s) {sorted(clash)} collide with end-cap names.")
             self._caps = build_end_caps(profile, interior_material, end_caps)
         self.end_caps = end_caps
-        # Identity: profile.json's points are already in the world frame
-        # this solid was placed in (there is no separate "local" frame a
-        # straight-edge profile needs -- unlike Lens's front-vertex CS,
-        # there is no natural single vertex to anchor on here).
-        self._cs = CoordinateSystem()
+        # The profile frame, placed by cs (identity by default). Each face's
+        # own coordinate system is relative to it, so Optiland's effective
+        # transform composes the two.
+        self._cs = CoordinateSystem() if cs is None else cs
+        if cs is not None:
+            for surface in self.surfaces:
+                surface.cs.reference_cs = cs
+        self.name_prefix = name_prefix
+        for surface in self.surfaces:
+            surface.name = name_prefix + surface.name
 
     @property
     def name(self) -> str:
@@ -817,8 +977,8 @@ class ExtrudedPolygonSolid(CompoundComponent):
             return self._faces[short_label]
         if short_label in self._caps:
             return self._caps[short_label]
-        for surface in self._faces.values():
-            if surface.name == short_label:
+        for surface in self.surfaces:
+            if surface.name in (short_label, self.name_prefix + short_label):
                 return surface
         raise KeyError(f"{self._name!r} has no face named {short_label!r}.")
 
@@ -843,4 +1003,5 @@ class ExtrudedPolygonSolid(CompoundComponent):
                 "result.ray_paths is None -- trace with record_paths=True (or a "
                 "subset size) so there are events to check."
             )
-        return check_end_cap_crossings(result.ray_paths["events"], self.profile, warn=warn)
+        return check_end_cap_crossings(result.ray_paths["events"], self.profile, warn=warn,
+                                       cs=self._cs)

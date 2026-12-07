@@ -17,6 +17,10 @@ and comes back.
     included), and two this package adds, a spline of revolution and an even asphere of
     revolution.
   - **Every stored point and normal is checked** against the surface built from it.
+  - **Free-form solids**: a profile's spline extruded exactly (`ExtrudedSplineGeometry`), and
+    plates and lenses whose faces are B-spline height fields (`BSplineSurfaceGeometry`,
+    `FreeformPlateSolid`, `FreeformLensSolid`), traced exactly and, under Optiland's torch
+    backend, differentiably in their heights.
   - **Built solids read back** to `profile.json` (`import_from_optiland`,
     `import_revolved_from_optiland`).
 - **Assemblies on an axis.** A 2D scene's symmetry axis becomes a datum frame, and every
@@ -34,7 +38,9 @@ and comes back.
     agent starts them by name, and their 2D and 3D traces run as jobs an executor follows,
     here or on Modal.
 - **A third engine.** A collimator's designed faces in Optiland's sequential mode, for an
-  independent check.
+  independent check; free-form faces exported as Forbes Q2D or Q surfaces (fitted, checked in
+  µm and µrad, refused outside tolerance) and traced there with NURBS ones, each hit checked
+  against its face (`freeform_export`, `sequential_freeform`).
 - **What the light did.**
   - **Event logs** cut into one record per ray, and persisted to SQLite for queries.
   - **Irradiance maps** on a plane past the optic, plotted with their sections, and a
@@ -44,8 +50,9 @@ and comes back.
     read from the logged directions), against the element's design paths. A profile's
     unfinished edges can be traced as glass, as the 2D scene traces them (`bare_glass`),
     and a face given a rough finish as Optiland's Harvey-Shack scatter (`harvey_face`).
-  - **Static 3D pictures,** rendered off-screen so that they survive a saved notebook,
-    and an inline-Jupyter viewer.
+  - **Static 3D pictures,** rendered off-screen so that they survive a saved notebook: a
+    scene from four sides in one figure, faces coloured by height, rays by angle
+    (`show_views`); and an inline-Jupyter viewer.
 - **Agent tools.** Read-only tools over a traced 3D scene and the 2D-against-3D comparison,
   registered into `ray_tracing_shapely`'s tool lists, and the two comparison flows,
   registered among the flows that can be started by name.
@@ -70,7 +77,7 @@ pip install ray-tracing-shapely-optiland
 pip install "ray-tracing-shapely-optiland[notebook]"
 ```
 
-Requires Python 3.11 or later, `ray_tracing_shapely` 0.4.6 or later and Optiland 0.6.3 or
+Requires Python 3.11 or later, `ray_tracing_shapely` 0.4.7 or later and Optiland 0.6.3 or
 later. From a checkout, `pip install -e ".[dev]"`.
 
 ## Citing

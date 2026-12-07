@@ -51,8 +51,14 @@ Register against a viewer exactly as any other custom renderer:
     viewer3d.view()                  # opens a native VTK window (interactor.Start())
 
 Scoped exactly as far as scene_bridge.py itself is: the flat
-FinitePlaneGeometry side faces build_faces_from_profile produces, and the
-PolygonPlaneGeometry end caps build_end_caps adds, are drawn.
+FinitePlaneGeometry side faces build_faces_from_profile produces, its
+ExtrudedSplineGeometry faces (a strip of quads along the curve, C-BRIDGE-19),
+and the PolygonPlaneGeometry end caps build_end_caps adds, are drawn.
+
+FreeformPlateSolid (freeform.py) has FreeformPlateRenderer3D: its B-spline top
+as a grid of quads at the live heights (C-BRIDGE-20), its flat faces as above.
+FreeformLensSolid has FreeformLensRenderer3D: each trimmed face as rings of
+quads out to the outline, its thin edge.
 
 RevolvedProfileSolid (revolve.py) has its own pair,
 RevolvedProfileRenderer2D/3D, registered the same way:
@@ -94,7 +100,8 @@ from optiland.nonsequential.visualization.renderers.base import (
 )
 from optiland.nonsequential.visualization.renderers.lens import _projection_indices
 
-from ray_tracing_shapely_optiland.geometry import PolygonPlaneGeometry
+from ray_tracing_shapely_optiland.geometry import (BSplineSurfaceGeometry, ExtrudedSplineGeometry,
+                                                   PolygonPlaneGeometry)
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -167,59 +174,125 @@ class ExtrudedPolygonRenderer3D(ComponentRenderer3D):
     """
 
     def render(self, component: "ExtrudedPolygonSolid", renderer, theme=None) -> None:
-        try:
-            import vtk  # type: ignore[import]  # noqa: PLC0415
-        except ImportError:
-            return
+        _add_face_actors(component.surfaces, renderer)
 
-        from optiland.nonsequential._utils import as_float  # noqa: PLC0415
-        from optiland.nonsequential.components.base import _get_transform  # noqa: PLC0415
 
-        for face in component.surfaces:
-            geom = face.geometry
-            translation, rot = _get_transform(face.cs)
-            # PolygonPlaneGeometry first: it subclasses FinitePlaneGeometry,
-            # whose width/height are only its bounding rectangle.
-            if isinstance(geom, PolygonPlaneGeometry):
-                corners_local = np.column_stack(
-                    [geom.vertices, np.zeros(len(geom.vertices))]
-                )
-                cell = vtk.vtkPolygon()
-            elif isinstance(geom, FinitePlaneGeometry):
-                w = as_float(geom.width) / 2.0
-                h = as_float(geom.height) / 2.0
-                corners_local = np.array(
-                    [[-w, -h, 0.0], [w, -h, 0.0], [w, h, 0.0], [-w, h, 0.0]]
-                )
-                cell = vtk.vtkQuad()
-            else:
-                continue  # only flat faces are handled -- see module docstring
-            corners_global = corners_local @ rot.T + translation
+def _add_face_actors(surfaces, renderer, opacity: float = 0.55) -> None:
+    """One vtkActor per face, in the world: a flat face (FinitePlaneGeometry,
+    PolygonPlaneGeometry) as its outline, an ExtrudedSplineGeometry as a strip
+    of quads along its curve, a BSplineSurfaceGeometry as a grid of quads over
+    its domain (a trimmed one as rings out to its outline). Other geometries
+    are skipped."""
+    try:
+        import vtk  # type: ignore[import]  # noqa: PLC0415
+    except ImportError:
+        return
 
-            points = vtk.vtkPoints()
-            for pt in corners_global:
-                points.InsertNextPoint(*pt)
+    from optiland.nonsequential._utils import as_float  # noqa: PLC0415
 
-            cell.GetPointIds().SetNumberOfIds(len(corners_global))
-            for i in range(len(corners_global)):
-                cell.GetPointIds().SetId(i, i)
+    for face in surfaces:
+        geom = face.geometry
+        translation, rot = _get_transform(face.cs)
+        # The repo's geometries first: they subclass FinitePlaneGeometry,
+        # whose width/height are only their placeholder rectangle.
+        if isinstance(geom, BSplineSurfaceGeometry) and geom.trim is not None:
+            # Rings from the outline's centroid out to the outline: the face exactly to its trim
+            # (an outline star-shaped about its centroid, as a lens's edge is).
+            k = BSPLINE_GRID
+            rim = geom.trim[np.linspace(0, len(geom.trim), 4 * k, endpoint=False).astype(int)]
+            centre = rim.mean(axis=0)
+            rings = np.linspace(0.0, 1.0, k // 2 + 1)
+            xy = (centre[None, None, :] + rings[:, None, None] * (rim - centre)[None, :, :]).reshape(-1, 2)
+            corners_local = np.column_stack([xy, geom.sag(xy[:, 0], xy[:, 1])])
+            m = len(rim)
+            polys = [[i * m + j, (i + 1) * m + j, (i + 1) * m + (j + 1) % m, i * m + (j + 1) % m]
+                     for i in range(len(rings) - 1) for j in range(m)]
+            make_cell = vtk.vtkQuad
+        elif isinstance(geom, BSplineSurfaceGeometry):
+            (x0, x1), (y0, y1) = geom.domain
+            k = BSPLINE_GRID
+            gx, gy = np.meshgrid(np.linspace(x0, x1, k + 1), np.linspace(y0, y1, k + 1), indexing="ij")
+            gz = geom.sag(gx.ravel(), gy.ravel())
+            corners_local = np.column_stack([gx.ravel(), gy.ravel(), gz])
+            polys = [[i * (k + 1) + j, (i + 1) * (k + 1) + j, (i + 1) * (k + 1) + j + 1, i * (k + 1) + j + 1]
+                     for i in range(k) for j in range(k)]
+            make_cell = vtk.vtkQuad
+        elif isinstance(geom, ExtrudedSplineGeometry):
+            xz, _ = geom.curve_at(8)            # a strip of quads along the curve
+            half = geom.length / 2.0
+            corners_local = np.concatenate([
+                np.column_stack([xz[:, 0], np.full(len(xz), -half), xz[:, 1]]),
+                np.column_stack([xz[:, 0], np.full(len(xz), half), xz[:, 1]]),
+            ])
+            count = len(xz)
+            polys = [[i, i + 1, count + i + 1, count + i] for i in range(count - 1)]
+            make_cell = vtk.vtkQuad
+        elif isinstance(geom, PolygonPlaneGeometry):
+            corners_local = np.column_stack(
+                [geom.vertices, np.zeros(len(geom.vertices))]
+            )
+            polys = [list(range(len(corners_local)))]
+            make_cell = vtk.vtkPolygon
+        elif isinstance(geom, FinitePlaneGeometry):
+            w = as_float(geom.width) / 2.0
+            h = as_float(geom.height) / 2.0
+            corners_local = np.array(
+                [[-w, -h, 0.0], [w, -h, 0.0], [w, h, 0.0], [-w, h, 0.0]]
+            )
+            polys = [[0, 1, 2, 3]]
+            make_cell = vtk.vtkQuad
+        else:
+            continue  # only flat, extruded and B-spline faces are handled -- see module docstring
+        corners_global = corners_local @ rot.T + translation
 
-            cells = vtk.vtkCellArray()
+        points = vtk.vtkPoints()
+        points.SetDataTypeToDouble()
+        for pt in corners_global:
+            points.InsertNextPoint(*pt)
+
+        cells = vtk.vtkCellArray()
+        for ids in polys:
+            cell = make_cell()
+            cell.GetPointIds().SetNumberOfIds(len(ids))
+            for i, j in enumerate(ids):
+                cell.GetPointIds().SetId(i, j)
             cells.InsertNextCell(cell)
 
-            poly = vtk.vtkPolyData()
-            poly.SetPoints(points)
-            poly.SetPolys(cells)
+        poly = vtk.vtkPolyData()
+        poly.SetPoints(points)
+        poly.SetPolys(cells)
 
-            mapper = vtk.vtkPolyDataMapper()
-            mapper.SetInputData(poly)
+        mapper = vtk.vtkPolyDataMapper()
+        mapper.SetInputData(poly)
 
-            actor = vtk.vtkActor()
-            actor.SetMapper(mapper)
-            actor.GetProperty().SetColor(0.6, 0.75, 0.95)
-            actor.GetProperty().SetOpacity(0.55)
+        actor = vtk.vtkActor()
+        actor.SetMapper(mapper)
+        actor.GetProperty().SetColor(0.6, 0.75, 0.95)
+        actor.GetProperty().SetOpacity(opacity)
 
-            renderer.AddActor(actor)
+        renderer.AddActor(actor)
+
+
+#: Quads per side of the grid that draws a B-spline face.
+BSPLINE_GRID = 32
+
+
+class FreeformPlateRenderer3D(ComponentRenderer3D):
+    """Adds one vtkActor per face of a FreeformPlateSolid: the B-spline top as
+    a grid of quads at its live heights, the bottom and the four sides flat
+    (the sides as built, from the starting heights' edges)."""
+
+    def render(self, component, renderer, theme=None) -> None:
+        _add_face_actors(component.surfaces, renderer)
+
+
+class FreeformLensRenderer3D(ComponentRenderer3D):
+    """Adds one vtkActor per face of a FreeformLensSolid: each B-spline face as
+    rings of quads from its outline's centroid out to the outline (the thin
+    edge), at its heights."""
+
+    def render(self, component, renderer, theme=None) -> None:
+        _add_face_actors(component.surfaces, renderer)
 
 
 # --- RevolvedProfileSolid --------------------------------------------------------------
