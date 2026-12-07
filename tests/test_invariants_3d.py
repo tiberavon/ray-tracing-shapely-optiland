@@ -25,7 +25,7 @@ a revolve lit by a square die
 - application 1, a CPC of 20 degrees: the trough (an extrusion of mirrors,
   exact in 2D for every ray, C-SYM-07) transmits a step; the rotational one,
   built from its spline arms, falls from 0.9 to 0.1 over about 2.7 degrees,
-  against Welford and Winston's 2.5 (Nonimaging Optics, section 4.7.3);
+  against the 2.5 of Winston, Minano and Benitez (Nonimaging Optics, Fig. 4.19);
 - application 3: a square Lambertian die on the axis of a revolve is a C4
   light, a rectangle C2, a point the whole rotation; the reduction report
   keeps the claim at meridional rays and gives the die's skew share, which
@@ -161,7 +161,7 @@ def test_the_trough_is_a_step_and_the_rotational_cpc_is_rounded(rotational):
     t3d = {th: v[0] for th, v in runs.items()}
     assert t3d[16.0] == 1.0 and t3d[24.0] == 0.0 and 0.4 < t3d[20.0] < 0.6
     width = _crossing(sorted(t3d.items()), 0.1) - _crossing(sorted(t3d.items()), 0.9)
-    assert 2.0 < width < 3.5                                     # Welford and Winston: about 2.5 degrees at 20
+    assert 2.0 < width < 3.5                                     # Winston, Minano and Benitez: about 2.5 degrees at 20
 
     # the trough: an extrusion of mirrors, so the 2D trace is the 3D answer for every ray (C-SYM-07)
     probe = CPC(Scene(), 1.0, TH)

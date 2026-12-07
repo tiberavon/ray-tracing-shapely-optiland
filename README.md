@@ -19,6 +19,10 @@ and comes back.
   - **Every stored point and normal is checked** against the surface built from it.
   - **Built solids read back** to `profile.json` (`import_from_optiland`,
     `import_revolved_from_optiland`).
+- **Assemblies on an axis.** A 2D scene's symmetry axis becomes a datum frame, and every
+  element exported about it is placed relative to that frame, with the six offsets of a
+  rigid body (`datum`). Moving or turning the datum moves the whole assembly, and
+  `assembly_invariants` names the element that broke the symmetry, and by how much.
 - **Sources.** A source specification from the profile is placed where the 2D scene had
   it. A measured LED's rayfile is traced ray for ray (`RayfileSource`).
 - **2D against 3D.**
@@ -33,7 +37,13 @@ and comes back.
   independent check.
 - **What the light did.**
   - **Event logs** cut into one record per ray, and persisted to SQLite for queries.
-  - **Irradiance maps** on a plane past the optic, plotted with their sections.
+  - **Irradiance maps** on a plane past the optic, plotted with their sections, and a
+    disc receiver's light in rings of equal area with its hotspot (`disc_profile`).
+  - **Stray light, path by path** (`stray_3d`): the rays that reached a detector grouped by
+    the faces they met and what happened at each (refraction, reflection, TIR, scatter,
+    read from the logged directions), against the element's design paths. A profile's
+    unfinished edges can be traced as glass, as the 2D scene traces them (`bare_glass`),
+    and a face given a rough finish as Optiland's Harvey-Shack scatter (`harvey_face`).
   - **Static 3D pictures,** rendered off-screen so that they survive a saved notebook,
     and an inline-Jupyter viewer.
 - **Agent tools.** Read-only tools over a traced 3D scene and the 2D-against-3D comparison,
@@ -54,16 +64,14 @@ engine, and is found through `ray_tracing_shapely`'s own docs, not Optiland's.
 
 ## Install
 
-Requires Python 3.11 or later, `ray_tracing_shapely` 0.3.0 or later and Optiland 0.6.3 or
-later.
-
-Not yet on PyPI. From a checkout:
-
 ```bash
-pip install -e ".[dev]"
+pip install ray-tracing-shapely-optiland
 # or, for the inline-notebook viewer:
-pip install -e ".[notebook]"
+pip install "ray-tracing-shapely-optiland[notebook]"
 ```
+
+Requires Python 3.11 or later, `ray_tracing_shapely` 0.4.6 or later and Optiland 0.6.3 or
+later. From a checkout, `pip install -e ".[dev]"`.
 
 ## Citing
 
