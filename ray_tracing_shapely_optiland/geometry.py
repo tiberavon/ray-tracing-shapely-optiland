@@ -81,6 +81,10 @@ from optiland.nonsequential.components.geometry.analytic.plane import FinitePlan
 _PLANE_TAKES_EPS = "eps" in inspect.signature(FinitePlaneGeometry.ray_intersect).parameters
 
 
+#: The point-edge pairs `PolygonPlaneGeometry.contains` tests at a time (its memory: about 25 bytes a pair).
+POLYGON_BLOCK = 2_000_000
+
+
 class PolygonPlaneGeometry(FinitePlaneGeometry):
     """Flat surface at local z=0, bounded by a simple polygon in local (x, y).
 
@@ -137,6 +141,8 @@ class PolygonPlaneGeometry(FinitePlaneGeometry):
         Returns:
             Boolean array, shape (N,): True where (hx, hy) is inside.
         """
+        if isinstance(hx, np.ndarray) and isinstance(hy, np.ndarray):
+            return self._contains_np(hx, hy)
         crossings = be.zeros_like(hx)
         ones = be.ones_like(hx)
         zeros = be.zeros_like(hx)
@@ -150,6 +156,24 @@ class PolygonPlaneGeometry(FinitePlaneGeometry):
             x_cross = x1 + (hy - y1) * ((x2 - x1) / (y2 - y1))
             crossings = crossings + be.where(straddles & (hx < x_cross), ones, zeros)
         return (crossings % 2) == 1
+
+    def _contains_np(self, hx: np.ndarray, hy: np.ndarray) -> np.ndarray:
+        """`contains` in NumPy: the same test, edge by edge the same arithmetic, on the points inside the
+        polygon's bounds (no other is inside it), all the edges at once."""
+        (x1, y1), (x2, y2) = self.vertices.T, np.roll(self.vertices, -1, axis=0).T
+        slanted = y1 != y2                                  # a horizontal edge never straddles a horizontal ray
+        x1, y1, x2, y2 = x1[slanted], y1[slanted], x2[slanted], y2[slanted]
+        slope = (x2 - x1) / (y2 - y1)
+        lo, hi = self.vertices.min(axis=0), self.vertices.max(axis=0)
+        near = np.nonzero((hx >= lo[0]) & (hx <= hi[0]) & (hy >= lo[1]) & (hy <= hi[1]))[0]
+        inside = np.zeros(hx.shape, dtype=bool)
+        block = max(1, POLYGON_BLOCK // max(1, len(x1)))
+        for start in range(0, len(near), block):
+            idx = near[start:start + block]
+            px, py = hx[idx, None], hy[idx, None]
+            crossed = ((py < y1) != (py < y2)) & (px < x1 + (py - y1) * slope)
+            inside[idx] = np.count_nonzero(crossed, axis=1) % 2 == 1
+        return inside
 
     def ray_intersect(
         self,
@@ -178,7 +202,11 @@ class PolygonPlaneGeometry(FinitePlaneGeometry):
         safe_t = be.where(hit_mask, t, be.zeros_like(t))
         hx = origins[:, 0] + safe_t * directions[:, 0]
         hy = origins[:, 1] + safe_t * directions[:, 1]
-        hit_mask = hit_mask & self.contains(hx, hy)
+        if isinstance(hx, np.ndarray):
+            hit_mask = np.array(hit_mask)
+            hit_mask[hit_mask] = self.contains(hx[hit_mask], hy[hit_mask])
+        else:
+            hit_mask = hit_mask & self.contains(hx, hy)
         t = be.where(hit_mask, t, be.ones_like(t) * be.inf)
         return t, normals, hit_mask, n_geom
 
@@ -312,6 +340,12 @@ class CutConicGeometry(ConicGeometry):
 SPLINE_BRACKETS = 16
 #: Halvings refining a bracketed root (past double precision on [0, 1]).
 SPLINE_HALVINGS = 64
+#: The nearest a ray can meet a spline surface (or an asphere, or an extruded spline) again, as a share of its origin's largest coordinate (at least
+#: 1 mm): a root's rounding, divided by the cosine of a grazing incidence, puts the surface a ray has just left a
+#: few ulps ahead of it, past Optiland's self-hit threshold (`_tol.accept_t_min`, a few ulps), and a ray reflected
+#: there would bounce on the spot until it was given up. A smooth surface is not met again within 1e-11 of its
+#: scale; that is 3e-10 mm on a 30 mm part.
+SPLINE_SELF_HIT = 1e-11
 
 
 class SplineRevolutionGeometry(ConicGeometry):
@@ -495,6 +529,7 @@ class SplineRevolutionGeometry(ConicGeometry):
         d = np.asarray(directions, dtype=float)
         count = o.shape[0]
         eps_arr = np.broadcast_to(np.asarray(1e-9 if eps is None else eps, dtype=float), (count,))
+        eps_arr = np.maximum(eps_arr, SPLINE_SELF_HIT * np.maximum(1.0, np.abs(o).max(axis=1) if count else 1.0))
         ox, oy, oz = o[:, 0], o[:, 1], o[:, 2]
         dx, dy, dz = d[:, 0], d[:, 1], d[:, 2]
         A = dx * dx + dy * dy
@@ -540,6 +575,12 @@ class SplineRevolutionGeometry(ConicGeometry):
                 continue
             us = u0 + (u1 - u0) * steps
             r_s, z_s, _, _ = self._eval(coef, us)
+            # The knots themselves at a segment's ends, as for the extruded spline: neighbouring segments then
+            # agree on a knot's sign, and a ray through it is bracketed.
+            if u0 == 0.0:
+                r_s[0], z_s[0] = bez[0]
+            if u1 == 1.0:
+                r_s[-1], z_s[-1] = bez[3]
 
             # Rays mostly along the axis: g(u) = r(u)^2 - rho(t(u))^2.
             ia = np.nonzero(cand & ~across)[0]
@@ -753,6 +794,7 @@ class AsphereRevolutionGeometry(ConicGeometry):
         d = np.asarray(directions, dtype=float)
         count = o.shape[0]
         eps_arr = np.broadcast_to(np.asarray(1e-9 if eps is None else eps, dtype=float), (count,)).copy()
+        eps_arr = np.maximum(eps_arr, SPLINE_SELF_HIT * np.maximum(1.0, np.abs(o).max(axis=1) if count else 1.0))
         ox, oy, oz = o[:, 0], o[:, 1], o[:, 2]
         dx, dy, dz = d[:, 0], d[:, 1], d[:, 2]
         A = dx * dx + dy * dy
@@ -973,6 +1015,7 @@ class ExtrudedSplineGeometry(FinitePlaneGeometry):
         d = np.asarray(directions, dtype=float)
         count = o.shape[0]
         eps_arr = np.broadcast_to(np.asarray(1e-9 if eps is None else eps, dtype=float), (count,))
+        eps_arr = np.maximum(eps_arr, SPLINE_SELF_HIT * np.maximum(1.0, np.abs(o).max(axis=1) if count else 1.0))
         ox, oy, oz = o[:, 0], o[:, 1], o[:, 2]
         dx, dy, dz = d[:, 0], d[:, 1], d[:, 2]
         d2 = dx * dx + dz * dz
@@ -1005,6 +1048,12 @@ class ExtrudedSplineGeometry(FinitePlaneGeometry):
                 continue
             us = u0 + (u1 - u0) * steps
             xs, zs, _, _ = self._eval(coef, us)
+            # A segment's ends that are knots are the knots themselves, not the cubic's rounding of them: the
+            # two segments meeting at a knot then agree on its sign, and a ray through the knot is bracketed.
+            if u0 == 0.0:
+                xs[0], zs[0] = hull[0]
+            if u1 == 1.0:
+                xs[-1], zs[-1] = hull[3]
             vals = (xs[None, :] - ox[cand, None]) * dz[cand, None] - (zs[None, :] - oz[cand, None]) * dx[cand, None]
             rays, lo_u, hi_u = _brackets(cand, vals, us)
             if rays.size == 0:
@@ -1416,15 +1465,18 @@ def _brackets(rays, vals, us):
 
 
 def _bisect(fn, rays, lo, hi):
-    """A root of ``fn(rays, u)`` in each bracket [lo, hi] (a sign change)."""
-    f_lo = fn(rays, lo)
+    """A root of ``fn(rays, u)`` in each bracket [lo, hi] (a sign change). A bracket that starts on a root (a
+    ray through a knot: the value there is exactly zero) returns it: halving would read zero as one side and
+    walk away from it."""
+    start, f_lo = lo, fn(rays, lo)
+    on_root = f_lo == 0.0
     for _ in range(SPLINE_HALVINGS):
         mid = 0.5 * (lo + hi)
         f_mid = fn(rays, mid)
         same = (f_mid > 0.0) == (f_lo > 0.0)
         lo, f_lo = np.where(same, mid, lo), np.where(same, f_mid, f_lo)
         hi = np.where(same, hi, mid)
-    return 0.5 * (lo + hi)
+    return np.where(on_root, start, 0.5 * (lo + hi))
 
 
 __all__ = [

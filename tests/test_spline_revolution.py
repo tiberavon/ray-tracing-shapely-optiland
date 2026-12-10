@@ -116,3 +116,62 @@ def test_a_spline_not_single_valued_in_r_is_refused():
         SplineRevolutionGeometry(pts, tans)
     with pytest.raises(ValueError, match="domain"):
         SplineRevolutionGeometry(pts[:2], tans[:2], (0.5, 1.5))
+
+
+
+def _bowl(kind):
+    """A steep bowl, z = 0.25 (r² - 2.25) from r = 1.5 to 13 (a DTIRC's wall, about 40 mm tall), as each root-finding
+    geometry: its points, the tangent along the curve, the normal away from the inside, and the other tangent."""
+    from ray_tracing_shapely_optiland.geometry import AsphereRevolutionGeometry, ExtrudedSplineGeometry
+    rng = np.random.default_rng(7)
+    count = 4000
+    rr = rng.uniform(1.6, 12.9, count)
+    ez = np.array([0.0, 0.0, 1.0])
+    if kind == "extruded":
+        e1, e2 = np.tile([1.0, 0.0, 0.0], (count, 1)), np.tile([0.0, 1.0, 0.0], (count, 1))
+        base = rng.uniform(-20.0, 20.0, count)[:, None] * e2
+    else:
+        phi = rng.uniform(0.0, 2 * np.pi, count)
+        e1 = np.stack([np.cos(phi), np.sin(phi), np.zeros(count)], axis=1)
+        e2 = np.stack([-np.sin(phi), np.cos(phi), np.zeros(count)], axis=1)
+        base = 0.0
+    shift = 0.0 if kind == "asphere" else 2.25
+    p = base + rr[:, None] * e1 + (0.25 * (rr * rr - shift))[:, None] * ez
+    along = np.stack([np.ones(count), 0.5 * rr], axis=1)
+    along /= np.linalg.norm(along, axis=1, keepdims=True)
+    t1 = along[:, :1] * e1 + along[:, 1:] * ez
+    n_out = along[:, 1:] * e1 - along[:, :1] * ez
+    r = np.linspace(1.5, 13.0, 65)
+    pts = np.stack([r, 0.25 * (r * r - 2.25)], axis=1)
+    tans = np.stack([np.ones_like(r), 0.5 * r], axis=1)
+    tans /= np.linalg.norm(tans, axis=1, keepdims=True)
+    geom = {"revolved spline": lambda: SplineRevolutionGeometry(pts, tans),
+            "asphere": lambda: AsphereRevolutionGeometry(None, 0.0, [0.25], 13.0, 1.5),
+            "extruded": lambda: ExtrudedSplineGeometry(pts, tans, 60.0)}[kind]()
+    return geom, p, t1, n_out, e2, rng
+
+
+@pytest.mark.parametrize("kind", ["revolved spline", "asphere", "extruded"])
+def test_a_ray_reflected_at_grazing_incidence_does_not_meet_the_surface_it_left(kind):
+    """A steep wall met from inside at 70-89° and reflected: the reflected ray leaves the surface, so its next hit
+    on it, if any, is far away. A root's rounding, divided by the cosine of a grazing incidence, once put a second
+    root a few ulps past Optiland's self-hit threshold, and the ray bounced on the spot until it was given up (seen
+    tracing a PMMA DTIRC: a third of its outer rays lost; 113, 6 and 1 in these 4000 before `SPLINE_SELF_HIT`)."""
+    try:
+        from optiland.nonsequential._tol import accept_t_min
+    except ImportError:                                                          # Optiland up to 0.6.3
+        def accept_t_min(size):
+            return 1e-9
+    wall, p, t1, n_out, t2_dir, rng = _bowl(kind)
+    count = len(p)
+    c = rng.uniform(0.02, 0.35, count)                                           # cos of the incidence
+    mix = rng.uniform(-1.0, 1.0, count)[:, None]
+    d = c[:, None] * n_out + np.sqrt(1 - c * c)[:, None] * (mix * t1 + np.sqrt(1 - mix * mix) * t2_dir)
+    o = p - 0.01 * d                                     # just inside, so that the wall is met there
+    t, n, hit, _ = wall.ray_intersect(o, d, eps=accept_t_min(np.abs(o).max(axis=1)))
+    assert hit.mean() > 0.99
+    o, d, t, n = o[hit], d[hit], t[hit], n[hit]
+    q = o + t[:, None] * d
+    d2 = d - 2 * np.sum(d * n, axis=1, keepdims=True) * n
+    t2, _, _, _ = wall.ray_intersect(q, d2, eps=accept_t_min(np.abs(q).max(axis=1)))
+    assert np.all(t2 > 1e-6), f"{np.sum(t2 <= 1e-6)} reflected rays met the wall again where they left it"

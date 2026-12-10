@@ -70,15 +70,15 @@ def read_profile(path: Any) -> Dict[str, Any]:
 
 def check_profile(profile: Mapping[str, Any], name: str, material: Optional[Mapping[str, Any]] = None) -> str:
     """What this comparison builds the profile as: ``"revolve"`` or
-    ``"extrude"`` (a solid), or ``"sheet"`` (revolved mirrors); else
+    ``"extrude"`` (a solid), or ``"sheet"`` (mirrors, revolved or extruded); else
     ValueError, saying why. With ``material`` (the profile's entry), also
     that a solid is given ``n``, and ``reflectance`` too if it has mirror-coated
     (``reflect``) spans, and that a sheet is given ``reflectance`` only."""
     body = profile.get("body", "solid")
     kind = (profile.get("symmetry") or {}).get("kind")
     if body == "sheet":
-        if kind != "revolve":
-            raise ValueError(f"{name}: a sheet is built in 3D revolved, got symmetry {kind!r}")
+        if kind not in SOLID_KINDS:
+            raise ValueError(f"{name}: a sheet is built in 3D revolved or extruded, got symmetry {kind!r}")
         built = "sheet"
     elif body == "solid":
         if kind not in SOLID_KINDS:
@@ -117,16 +117,21 @@ def optics_2d(profiles: Sequence[Mapping[str, Any]]) -> Callable[[Scene], Dict[s
 
 
 def components_3d(profiles: Sequence[Mapping[str, Any]]) -> List[Any]:
-    """Each profile's 3D component: a solid in a glass of its index, a sheet of its reflectance."""
+    """Each profile's 3D component: a solid in a glass of its index, a sheet of its reflectance (an extruded
+    sheet's ends closed by mirrors of the entry's ``end_mirrors`` reflectance, if it gives one)."""
     from optiland.materials.ideal import IdealMaterial  # noqa: PLC0415
     from optiland.nonsequential import NSQMaterial  # noqa: PLC0415
 
     from .revolve import RevolvedProfileSheet, RevolvedProfileSolid, scene_placement  # noqa: PLC0415
-    from .scene_bridge import ExtrudedPolygonSolid  # noqa: PLC0415
+    from .scene_bridge import ExtrudedPolygonSolid, ExtrudedProfileSheet  # noqa: PLC0415
 
     out = []
     for p in profiles:
         built = check_profile(p["profile"], p["name"], p)
+        if built == "sheet" and p["profile"]["symmetry"]["kind"] == "extrude":
+            out.append(ExtrudedProfileSheet(p["name"], p["profile"], float(p["reflectance"]),
+                                            end_mirrors=p.get("end_mirrors")))
+            continue
         if built == "sheet":
             out.append(RevolvedProfileSheet(p["name"], p["profile"], float(p["reflectance"]),
                                             cs=scene_placement(p["profile"])))

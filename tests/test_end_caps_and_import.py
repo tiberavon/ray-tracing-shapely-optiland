@@ -130,6 +130,20 @@ def test_polygon_contains_is_exact_for_a_non_convex_outline():
     assert geom.contains(xs, ys).tolist() == [True, True, True, False, False, False]
 
 
+def test_polygon_contains_in_numpy_is_the_edge_by_edge_count():
+    """All the edges at once (`_contains_np`) is `contains`'s loop, on a many-sided wavy outline off the origin."""
+    a = np.linspace(0.0, 2.0 * np.pi, 400, endpoint=False)
+    r = 2.0 + 0.5 * np.sin(9.0 * a)
+    v = np.c_[5.0 + r * np.cos(a), -3.0 + r * np.sin(a)]
+    p = np.random.default_rng(1).uniform([2.0, -6.0], [8.0, 0.0], (3000, 2))
+    odd = np.zeros(len(p), dtype=int)
+    for (x1, y1), (x2, y2) in zip(v, np.roll(v, -1, axis=0)):
+        if y1 != y2:
+            odd += ((p[:, 1] < y1) != (p[:, 1] < y2)) & (p[:, 0] < x1 + (p[:, 1] - y1) * ((x2 - x1) / (y2 - y1)))
+    got = PolygonPlaneGeometry(v).contains(p[:, 0], p[:, 1])
+    assert np.array_equal(got, odd % 2 == 1) and 0.2 < got.mean() < 0.6
+
+
 def test_polygon_ray_intersect_misses_inside_the_bounding_rectangle():
     """(3, 3) is inside the inherited rectangle, outside the L: a miss."""
     geom = PolygonPlaneGeometry(L_SHAPE)

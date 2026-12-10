@@ -1005,3 +1005,122 @@ class ExtrudedPolygonSolid(CompoundComponent):
             )
         return check_end_cap_crossings(result.ray_paths["events"], self.profile, warn=warn,
                                        cs=self._cs)
+
+
+# --- An extruded mirror sheet --------------------------------------------------
+
+
+def _sheet_chain(profile: Dict[str, Any]) -> List[Tuple[float, float]]:
+    """The sheet's section as one closed polygon: its spans in order, each turned to start where the last one
+    ended (a span's curve sampled as the caps' outline is), the gap from the last span back to the first (the
+    aperture) closing it."""
+    pieces = []
+    for span in profile["spans"]:
+        if _span_curve_type(span) == "line":
+            pieces.append(np.asarray(profile["points"][span["index_start"]:span["index_end"]], dtype=float))
+        else:
+            curve = span["curve"]
+            pieces.append(ExtrudedSplineGeometry(curve["points"], curve["tangents"], 1.0,
+                                                 curve.get("domain")).curve_at(CAP_SAMPLES_PER_SEGMENT)[0])
+    if len(pieces) > 1:                  # the first span runs towards the second: its end is the nearer
+        ends = (pieces[1][0], pieces[1][-1])
+        if min(np.linalg.norm(pieces[0][0] - e) for e in ends) < min(np.linalg.norm(pieces[0][-1] - e)
+                                                                      for e in ends):
+            pieces[0] = pieces[0][::-1]
+    chain: List[Tuple[float, float]] = []
+    for pts in pieces:
+        if chain and np.linalg.norm(pts[-1] - chain[-1]) < np.linalg.norm(pts[0] - chain[-1]):
+            pts = pts[::-1]
+        if chain and np.linalg.norm(pts[0] - chain[-1]) <= 1e-12:
+            pts = pts[1:]
+        chain.extend((float(a), float(b)) for a, b in pts)
+    return chain
+
+
+class ExtrudedProfileSheet(CompoundComponent):
+    """Extruded mirrors built from a ``body: "sheet"``, ``symmetry.kind = "extrude"`` profile: a trough or a
+    light pipe's walls, no volume (C-BRIDGE-22).
+
+    Each span becomes one ``ReflectiveComponent`` swept along world y over ``-length/2 .. length/2``: a line
+    a flat face, a spline an ``ExtrudedSplineGeometry`` checked against the span's samples and normals
+    (C-BRIDGE-19). With ``end_mirrors`` the two ends are closed by flat mirrors of that reflectance, each the
+    section's polygon (`_sheet_chain`: the spans joined end to end, closed across the gap from the last back
+    to the first): a trough with mirrored ends, whose light then keeps its in-plane projection, as in 2D.
+
+    Args:
+        name: Prefix of the face names (``"<name>.<short label>"``; the ends ``"<name>.end_minus"``,
+            ``"<name>.end_plus"``).
+        profile: An ``export_sheet_profile`` dict, extruded.
+        reflectances: One reflectance for every span, or ``{short label: reflectance}``. Required.
+        end_mirrors: The reflectance of mirrors closing the two ends, or None to leave them open.
+        medium: The medium around the mirrors (default vacuum).
+        cs: Places the profile's frame (profile (a, b) at world (a, 0, b), extruded along y), as for
+            ExtrudedPolygonSolid.
+
+    Raises:
+        ValueError: For a profile that is not an extruded sheet, a span that does not reflect, or a span with
+            no reflectance.
+    """
+
+    def __init__(self, name: str, profile: Dict[str, Any], reflectances, *, end_mirrors: Optional[float] = None,
+                 medium=None, cs: Optional[CoordinateSystem] = None) -> None:
+        if profile.get("body") != "sheet":
+            raise ValueError(f"profile body is {profile.get('body', 'solid')!r}: an extruded solid is an "
+                             "ExtrudedPolygonSolid.")
+        symmetry = profile.get("symmetry") or {}
+        if symmetry.get("kind") != "extrude":
+            raise ValueError(f"an ExtrudedProfileSheet is extruded, got symmetry {symmetry.get('kind')!r}: a "
+                             "revolved sheet is a RevolvedProfileSheet.")
+        _require_supported_symmetry(symmetry)
+        names = span_names(profile)
+        for span in profile["spans"]:
+            if span.get("mechanism") != "reflect":
+                raise ValueError(f"span {span.get('short_label')!r}: a sheet's spans reflect, got "
+                                 f"{span.get('mechanism')!r}")
+        labels = [_span_name(span) for span in profile["spans"]]
+        if not isinstance(reflectances, dict):
+            reflectances = {label: reflectances for label in labels}
+        overrides = {label: medium for label in labels} if medium is not None else None
+        self._name = name
+        self.profile = profile
+        self._faces: Dict[str, Any] = {}
+        for span, short in zip(profile["spans"], names):
+            self._faces[short] = face_from_span(span, profile["points"], profile["normals"], symmetry, None,
+                                                material_overrides=overrides, reflectances=reflectances,
+                                                name=f"{name}.{short}")
+        self._caps: Dict[str, Any] = {}
+        if end_mirrors is not None:
+            half = float(symmetry["length"]) / 2.0
+            polygon = [_point_to_world(v, symmetry) for v in _sheet_chain(profile)]
+            outside = medium if medium is not None else VACUUM
+            for cap, y, rx in (("end_minus", -half, -math.pi / 2), ("end_plus", half, math.pi / 2)):
+                cap_cs = CoordinateSystem(x=0.0, y=y, z=0.0, rx=rx)
+                translation, rotation = _get_transform(cap_cs)
+                local = (np.asarray(polygon) - translation) @ rotation
+                self._caps[cap] = ReflectiveComponent(cap_cs, PolygonPlaneGeometry(local[:, :2]),
+                                                      reflectance=float(end_mirrors), material_front=outside,
+                                                      name=f"{name}.{cap}")
+        self.end_mirrors = end_mirrors
+        self._cs = CoordinateSystem() if cs is None else cs
+        if cs is not None:
+            for surface in self.surfaces:
+                surface.cs.reference_cs = cs
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def surfaces(self):
+        return list(self._faces.values()) + list(self._caps.values())
+
+    @property
+    def coordinate_system(self) -> CoordinateSystem:
+        return self._cs
+
+    def face(self, short_label: str):
+        """One named face (``sheet.face("left")``), or an end mirror (``"end_minus"``, ``"end_plus"``)."""
+        found = self._faces.get(short_label) or self._caps.get(short_label)
+        if found is None:
+            raise KeyError(f"{self._name!r} has no face named {short_label!r}.")
+        return found

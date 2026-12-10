@@ -21,6 +21,12 @@ and comes back.
     plates and lenses whose faces are B-spline height fields (`BSplineSurfaceGeometry`,
     `FreeformPlateSolid`, `FreeformLensSolid`), traced exactly and, under Optiland's torch
     backend, differentiably in their heights.
+  - **Köhler optics in 3D**: a pair of lenslet plates, one shifted or turned
+    (`pair_components`), and a dome of Köhler cells over a source, each of its two faces one
+    exact surface (`ShellDomeSolid`).
+  - **Grooved mirrors**: a mirror of revolution cut into radial V grooves
+    (`GroovedReflective`), which spreads each die of a source round the axis. The grooves are
+    taken as small beside the mirror.
   - **Built solids read back** to `profile.json` (`import_from_optiland`,
     `import_revolved_from_optiland`).
 - **Assemblies on an axis.** A 2D scene's symmetry axis becomes a datum frame, and every
@@ -45,6 +51,10 @@ and comes back.
   - **Event logs** cut into one record per ray, and persisted to SQLite for queries.
   - **Irradiance maps** on a plane past the optic, plotted with their sections, and a
     disc receiver's light in rings of equal area with its hotspot (`disc_profile`).
+  - **One map per die** of a source (`per_die_maps_3d`), tallied as the rays cross the plane, so
+    that millions of rays need no recording.
+  - **A Köhler plate's light without rays**, as one lit patch per cell, beside its trace
+    (`patch_prediction_3d`).
   - **Stray light, path by path** (`stray_3d`): the rays that reached a detector grouped by
     the faces they met and what happened at each (refraction, reflection, TIR, scatter,
     read from the logged directions), against the element's design paths. A profile's
@@ -53,6 +63,9 @@ and comes back.
   - **Static 3D pictures,** rendered off-screen so that they survive a saved notebook: a
     scene from four sides in one figure, faces coloured by height, rays by angle
     (`show_views`); and an inline-Jupyter viewer.
+- **Sweeps.** A revolved scene traced over many configurations in seeded chunks, here or on
+  Modal (`RevolvedSweepSpec`). Each chunk reports its progress, and a sweep that was interrupted
+  resumes from the chunks it finished, with the result of an uninterrupted run.
 - **Agent tools.** Read-only tools over a traced 3D scene and the 2D-against-3D comparison,
   registered into `ray_tracing_shapely`'s tool lists, and the two comparison flows,
   registered among the flows that can be started by name.
@@ -77,7 +90,7 @@ pip install ray-tracing-shapely-optiland
 pip install "ray-tracing-shapely-optiland[notebook]"
 ```
 
-Requires Python 3.11 or later, `ray_tracing_shapely` 0.4.7 or later and Optiland 0.6.3 or
+Requires Python 3.11 or later, `ray_tracing_shapely` 0.4.9 or later and Optiland 0.6.3 or
 later. From a checkout, `pip install -e ".[dev]"`.
 
 ## Citing
