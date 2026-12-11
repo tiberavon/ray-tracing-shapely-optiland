@@ -118,7 +118,8 @@ def optics_2d(profiles: Sequence[Mapping[str, Any]]) -> Callable[[Scene], Dict[s
 
 def components_3d(profiles: Sequence[Mapping[str, Any]]) -> List[Any]:
     """Each profile's 3D component: a solid in a glass of its index, a sheet of its reflectance (an extruded
-    sheet's ends closed by mirrors of the entry's ``end_mirrors`` reflectance, if it gives one)."""
+    sheet's ends closed by mirrors of the entry's ``end_mirrors`` reflectance, an extruded solid's by its
+    ``end_caps``, ``"refract"`` or ``"absorb"``, if it gives one)."""
     from optiland.materials.ideal import IdealMaterial  # noqa: PLC0415
     from optiland.nonsequential import NSQMaterial  # noqa: PLC0415
 
@@ -143,7 +144,8 @@ def components_3d(profiles: Sequence[Mapping[str, Any]]) -> List[Any]:
             out.append(RevolvedProfileSolid(p["name"], p["profile"], glass, cs=scene_placement(p["profile"]),
                                             reflectances=coated or None))
         else:
-            out.append(ExtrudedPolygonSolid(p["name"], p["profile"], glass))
+            out.append(ExtrudedPolygonSolid(p["name"], p["profile"], glass, end_caps=p.get("end_caps"),
+                                            reflectances=coated or None))
     return out
 
 

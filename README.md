@@ -66,6 +66,10 @@ and comes back.
 - **Sweeps.** A revolved scene traced over many configurations in seeded chunks, here or on
   Modal (`RevolvedSweepSpec`). Each chunk reports its progress, and a sweep that was interrupted
   resumes from the chunks it finished, with the result of an uninterrupted run.
+- **Blocks for the graph editor.** The core's graph editor and its agents find this package's
+  blocks once it is installed: a 2D scene made solid (`to_3d`), traced (`trace_3d`), read in
+  watts (`reading_3d`), drawn (`view_3d`), and its far field tallied (`far_field`). A graph
+  template adds them to a 2D graph.
 - **Agent tools.** Read-only tools over a traced 3D scene and the 2D-against-3D comparison,
   registered into `ray_tracing_shapely`'s tool lists, and the two comparison flows,
   registered among the flows that can be started by name.
@@ -90,7 +94,7 @@ pip install ray-tracing-shapely-optiland
 pip install "ray-tracing-shapely-optiland[notebook]"
 ```
 
-Requires Python 3.11 or later, `ray_tracing_shapely` 0.4.9 or later and Optiland 0.6.3 or
+Requires Python 3.11 or later, `ray_tracing_shapely` 0.4.10 or later and Optiland 0.6.3 or
 later. From a checkout, `pip install -e ".[dev]"`.
 
 ## Citing

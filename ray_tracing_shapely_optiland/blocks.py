@@ -1,0 +1,646 @@
+"""
+Python-specific module: blocks -- a 2D scene made solid and traced in 3D, as blocks, and their template
+Copyright 2026 ray-tracing-shapely authors and contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+===============================================================================
+From the 2D scene to a 3D trace
+===============================================================================
+    assemble --> to_3d --> trace_3d --+--> reading_3d
+                                      +--> view_3d
+                                      +--> far_field --> beam_metrics (the core's)
+
+The core finds this module by its entry point (`blocks.registry.ENTRY_POINTS`),
+so its blocks are in the catalogue wherever this distribution is installed. The
+template `trace_3d` is the four, wired: added to a graph, it takes its scene.
+
+**How a section becomes solid** (`to_3d`'s ``solid``, which must be said: the
+section does not decide it, `generators`).
+
+| | revolve | extrude, by ``length`` |
+|---|---|---|
+| an element | turned about the scene's axis it is symmetric about | swept out of the plane; a glass's ends are polished faces, a mirror's are open |
+| one flat mirror, across the axis (`fold`) | a plate as deep as it is long | swept |
+| a beam | a disc of its width | a rectangle, its width by ``length`` |
+| a detector | a disc of its width | a rectangle, its width by ``length`` |
+| a point, an angle source, a ray | a point that shines all round, a cone, a ray | the same |
+
+An element that declares its own generator keeps it. What has no solid (a
+blocker, a beam splitter, a graded glass, a loose primitive glass) is refused by
+name.
+
+**Light.** The scene's lights share the ``power``, in watts, by their brightness.
+A point source's rays are sent only towards the scene's parts, each carrying the
+power of its share of the sphere: the rest would meet nothing. Mirrors reflect
+all, as in 2D, and a glass surface reflects what Fresnel says.
+
+**Reading.** A detector is transparent, as in 2D: each ray's crossings are read
+from its path, with the sign the 2D detector would give, in watts.
+
+This module imports Optiland only when a block runs.
+===============================================================================
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import math
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from ray_tracing_shapely.blocks.registry import block
+from ray_tracing_shapely.blocks.types import (DELIVERED, DIRECTION, FAR_FIELD_TALLY, INTEGER, PICTURE, SCENE, TEXT,
+                                              BlockTypeError, BlockWarning, Choice, Optional_, Picture, Quantity, ValueType, register_type)
+
+SOLIDS = ("revolve", "extrude")
+#: The lights that have a 3D form.
+LIGHTS = ("Beam", "PointSource", "AngleSource", "SingleRay")
+#: A reading of fewer rays than this is too rough to trust: it is warned about.
+FEW_RAYS = 100
+#: The most rays one block traces in the kernel.
+MOST_RAYS = 200_000
+#: How far, in mm, an element may stray from its mirror image and still be revolved.
+_SYMMETRY_TOL = 1e-6
+#: Points along a curved edge of a glass: an extruded one is a spline through them.
+EDGE_POINTS = 65
+
+
+# --- the values ----------------------------------------------------------------------------------------------
+
+@dataclass(eq=False)
+class Scene3D:
+    """A 2D scene made solid (the block type ``scene_3d``).
+
+    Attributes:
+        scene: The 2D scene, a copy.
+        solid: ``"revolve"`` or ``"extrude"``.
+        length_mm: The extrusion's length; None for a revolve.
+        power_w: The power its lights give together.
+        parts: Each element's entry for `compare_jobs.components_3d`.
+        detectors: Its named detectors, by name.
+        lights: Its lights.
+    """
+
+    scene: Any
+    solid: str
+    length_mm: Optional[float]
+    power_w: float
+    parts: List[Dict[str, Any]]
+    detectors: Dict[str, Any]
+    lights: List[Any]
+
+    def __repr__(self) -> str:
+        return f"Scene3D({self.solid}, parts={[p['name'] for p in self.parts]}, detectors={sorted(self.detectors)})"
+
+
+@dataclass(eq=False)
+class Trace3D:
+    """A 3D trace (the block type ``trace_3d``): the solid scene, and every ray's path (`setup_trace.SetupTrace3D`)."""
+
+    scene_3d: Scene3D
+    trace: Any
+
+    def __repr__(self) -> str:
+        return f"Trace3D({len(self.trace.records)} rays, {self.trace.seconds:.1f} s)"
+
+
+class _Scene3DType(ValueType):
+    """A `Scene3D`. Its JSON form is what it is made again from."""
+
+    name = "scene_3d"
+
+    def parse(self, value, where="value"):
+        if isinstance(value, Scene3D):
+            return value
+        if not isinstance(value, dict) or "scene" not in value or "solid" not in value:
+            raise BlockTypeError(f"{where}: expected a 3D scene, from to_3d")
+        return _solid(SCENE.parse(value["scene"], f"{where}.scene"), value["solid"], value.get("length_mm"),
+                      float(value.get("power_w", 1.0)))
+
+    def format(self, live):
+        return {"scene": SCENE.format(live.scene), "solid": live.solid, "length_mm": live.length_mm,
+                "power_w": live.power_w}
+
+
+class _Trace3DType(ValueType):
+    name = "trace_3d"
+
+    def parse(self, value, where="value"):
+        if isinstance(value, Trace3D):
+            return value
+        raise BlockTypeError(f"{where}: expected a 3D trace, wired from trace_3d")
+
+    def format(self, live):
+        raise BlockTypeError("a 3D trace has no JSON form: it stays in the kernel")
+
+
+SCENE_3D, TRACE_3D = _Scene3DType(), _Trace3DType()
+for _t in (SCENE_3D, TRACE_3D):
+    register_type(_t)
+
+
+# --- a scene made solid --------------------------------------------------------------------------------------
+
+def _kind(obj: Any) -> str:
+    return getattr(obj, "type", None) or type(obj).__name__
+
+
+def _ends(obj: Any) -> Tuple[np.ndarray, np.ndarray]:
+    return np.array([obj.p1["x"], obj.p1["y"]], float), np.array([obj.p2["x"], obj.p2["y"]], float)
+
+
+def _revolved(axis: Any) -> Dict[str, Any]:
+    return {"kind": "revolve", "axis": {"point": list(axis.point), "direction": list(axis.direction)}}
+
+
+def _extruded(length: float) -> Dict[str, Any]:
+    from ray_tracing_shapely.optical_elements.generators import Extrude  # noqa: PLC0415
+    return Extrude(length).to_profile()
+
+
+def _crosses(mirror: Any, axes: Sequence[Any]) -> bool:
+    """Whether an axis passes through a flat mirror."""
+    a, b = _ends(mirror)
+    for ax in axes:
+        (px, py), (ux, uy) = ax.point, ax.direction
+        da, db = (ux * (q[1] - py) - uy * (q[0] - px) for q in (a, b))
+        if da * db < 0.0:
+            return True
+    return False
+
+
+def _splined(profile: Dict[str, Any]) -> Dict[str, Any]:
+    """The profile with every curved edge a spline through its points, along its own normals: an extruded face is
+    built from lines and splines only."""
+    for span in profile["spans"]:
+        if span["curve"]["type"] in ("line", "spline"):
+            continue
+        points = np.array(profile["points"][span["index_start"]:span["index_end"]], float)
+        normals = np.array(profile["normals"][span["index_start"]:span["index_end"]], float)
+        tangents = np.c_[-normals[:, 1], normals[:, 0]]       # the outline runs round the glass on its left
+        span["curve"] = {"type": "spline", "points": points.tolist(), "tangents": tangents.tolist()}
+    return profile
+
+
+def _profile(obj: Any, symmetry: Dict[str, Any]) -> Dict[str, Any]:
+    """An element's profile with a symmetry.
+
+    Raises:
+        ValueError, NotImplementedError: The exporter's reason it has none.
+    """
+    from ray_tracing_shapely.optical_elements.prisms.base_prism import BasePrism  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.prisms.profile_export import (_revolvable, export_profile,  # noqa: PLC0415
+                                                                            export_sheet_profile)
+    common = {"symmetry": symmetry, "physical_params": {}, "numerical_params": {}, "symmetry_tol": _SYMMETRY_TOL}
+    if isinstance(obj, BasePrism):
+        profile = export_profile(obj, **common, curve_samples=EDGE_POINTS)
+        return _splined(profile) if symmetry["kind"] == "extrude" else profile
+    mirrors = list(getattr(obj, "mirrors", None) or [obj])
+    if symmetry["kind"] == "revolve":
+        mirrors = _revolvable(mirrors, tuple(symmetry["axis"]["direction"]))
+    return export_sheet_profile(mirrors, **common)
+
+
+def _part(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Sequence[Any]) -> Dict[str, Any]:
+    """One element's entry for `components_3d`."""
+    from ray_tracing_shapely.optical_elements.generators import Extrude, Revolve, generator_of  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.mirrors.conic import ConicMirror  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.mirrors.spline import SplineMirror  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.prisms.base_prism import BasePrism  # noqa: PLC0415
+    flat = _kind(obj) == "Mirror"
+    glass = isinstance(obj, BasePrism)
+    if not (glass or flat or getattr(obj, "mirrors", None) or isinstance(obj, (ConicMirror, SplineMirror))):
+        raise BlockTypeError(f"to_3d: {name!r}, a {_kind(obj)}, has no 3D form here: a designed lens, prism or "
+                             "concentrator has one, and a Mirror")
+    declared = generator_of(obj)
+    if isinstance(declared, (Revolve, Extrude)):
+        tries = [declared.to_profile()]
+    elif solid == "extrude":
+        tries = [_extruded(length_mm)]
+    else:
+        tries = [_revolved(a) for a in axes]
+        if flat and _crosses(obj, axes):                  # a fold: not a figure of revolution, but a plate
+            a, b = _ends(obj)
+            tries.append(_extruded(float(np.linalg.norm(b - a))))
+    why = ""
+    for symmetry in tries:
+        try:
+            profile = _profile(obj, symmetry)
+        except (ValueError, NotImplementedError, TypeError) as exc:
+            why = why or str(exc)
+            continue
+        entry: Dict[str, Any] = {"name": name, "profile": profile}
+        if not glass:
+            return {**entry, "reflectance": 1.0}
+        entry["n"] = float(obj.refIndex)
+        if any(sp.get("mechanism") == "reflect" for sp in profile["spans"]):
+            entry["reflectance"] = 1.0
+        if profile["symmetry"]["kind"] == "extrude":
+            entry["end_caps"] = "refract"
+        return entry
+    if solid == "revolve" and declared is None:
+        named = ", ".join(a.name for a in axes)
+        raise BlockTypeError(f"to_3d: {name!r} cannot be revolved about {named}: {why.rstrip('.')}. Give it that axis "
+                             "as its input, or make the scene solid by extrude")
+    raise BlockTypeError(f"to_3d: {name!r}: {why}")
+
+
+def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: float) -> Scene3D:
+    from ray_tracing_shapely.analysis import scene_file as sf  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.generators import _is_light, _optics  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.symmetry import scene_axes  # noqa: PLC0415
+    if solid == "extrude":
+        if length_mm is None:
+            raise BlockTypeError("to_3d: extrude needs a length, how deep the solid is out of the plane")
+        if not length_mm > 0.0:
+            raise BlockTypeError(f"to_3d: the length must be positive, got {length_mm:g} mm")
+    elif length_mm is not None:
+        raise BlockTypeError("to_3d: a length is for extrude; a revolved solid has none")
+    if not power_w > 0.0:
+        raise BlockTypeError(f"to_3d: the power must be positive, got {power_w:g} W")
+    scene = sf.scene_from_dict(sf.scene_to_dict(scene))      # its own: what is later done to the 2D one is not seen
+    if getattr(scene, "simulate_colors", False):
+        raise BlockTypeError("to_3d: the 3D trace has one colour; turn simulate_colors off in assemble's settings")
+    axes = list(scene_axes(scene).values())
+    if solid == "revolve" and not axes:
+        raise BlockTypeError("to_3d: revolve about what? The scene has no axis: wire one into assemble's axes, or "
+                             "make it solid by extrude")
+    lights = [o for o in scene.objs if _is_light(o) and not hasattr(o, "get_hit_records")]
+    for light in lights:
+        if _kind(light) not in LIGHTS:
+            raise BlockTypeError(f"to_3d: {getattr(light, 'name', None) or _kind(light)!r}, a {_kind(light)}, has no "
+                                 f"3D form here; lights that have one: {', '.join(LIGHTS)}")
+    if not lights:
+        raise BlockTypeError("to_3d: the scene has no light")
+    detectors = {o.name: o for o in scene.objs if getattr(o, "name", None) and hasattr(o, "get_hit_records")}
+    parts, names = [], set()
+    for k, obj in enumerate(o for o in _optics(scene) if not hasattr(o, "get_hit_records")):
+        name = getattr(obj, "name", None) or f"{_kind(obj)}_{k + 1}"
+        while name in names:
+            name += "_"
+        names.add(name)
+        if not getattr(obj, "name", None):
+            obj.name = name                               # a sheet's spans are named after their mirrors
+        parts.append(_part(obj, name, solid, length_mm, axes))
+    return Scene3D(scene, solid, length_mm, float(power_w), parts, detectors, lights)
+
+
+# --- its light -----------------------------------------------------------------------------------------------
+
+_OUT = np.array([0.0, 0.0, 1.0])
+
+
+def _lift(q: np.ndarray) -> np.ndarray:
+    return np.array([q[0], q[1], 0.0])
+
+
+def _cloud(s3: Scene3D) -> np.ndarray:
+    """Points of the scene's solid parts and detectors, for their size: (k, 3), scene frame."""
+    out: List[np.ndarray] = []
+
+    def sweep(points: np.ndarray, symmetry: Dict[str, Any]) -> None:
+        flat = np.c_[points, np.zeros(len(points))]
+        if symmetry["kind"] == "revolve":
+            p, d = _lift(symmetry["axis"]["point"]), _lift(symmetry["axis"]["direction"])
+            foot = p + ((flat - p) @ d)[:, None] * d
+            r = flat - foot
+            for phi in np.linspace(0.0, 2 * math.pi, 12, endpoint=False):
+                out.append(foot + math.cos(phi) * r + math.sin(phi) * np.cross(d, r))
+        else:
+            half = 0.5 * float(symmetry["length"])
+            out.extend([flat + half * _OUT, flat - half * _OUT])
+    for p in s3.parts:
+        sweep(np.array(p["profile"]["points"], float), p["profile"]["symmetry"])
+    for det in s3.detectors.values():
+        a, b = _ends(det)
+        half = 0.5 * (s3.length_mm if s3.solid == "extrude" else float(np.linalg.norm(b - a)))
+        sweep(np.array([a, b]), {"kind": "extrude", "length": 2.0 * half})
+    return np.vstack(out) if out else np.zeros((0, 3))
+
+
+def _cone(rng: np.random.Generator, n: int, axis: np.ndarray, half: float) -> np.ndarray:
+    """(n, 3) directions uniform in solid angle within ``half`` radians of ``axis``."""
+    axis = axis / np.linalg.norm(axis)
+    side = np.cross(axis, _OUT if abs(axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0]))
+    side /= np.linalg.norm(side)
+    up = np.cross(axis, side)
+    cos_t = 1.0 - rng.random(n) * (1.0 - math.cos(min(half, math.pi)))
+    sin_t = np.sqrt(np.clip(1.0 - cos_t * cos_t, 0.0, None))
+    phi = 2.0 * math.pi * rng.random(n)
+    return cos_t[:, None] * axis + (sin_t * np.cos(phi))[:, None] * side + (sin_t * np.sin(phi))[:, None] * up
+
+
+def _rays_of(light: Any, n: int, power: float, s3: Scene3D, rng: np.random.Generator
+             ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A 2D light's rays in 3D: starts, directions, watts."""
+    kind = _kind(light)
+    if kind == "Beam":
+        a, b = _ends(light)
+        along, width = (b - a) / np.linalg.norm(b - a), float(np.linalg.norm(b - a))
+        if s3.solid == "extrude":
+            u, c = (rng.random(n) - 0.5) * width, (rng.random(n) - 0.5) * s3.length_mm
+        else:
+            r, phi = 0.5 * width * np.sqrt(rng.random(n)), 2.0 * math.pi * rng.random(n)
+            u, c = r * np.cos(phi), r * np.sin(phi)
+        starts = _lift(0.5 * (a + b)) + u[:, None] * _lift(along) + c[:, None] * _OUT
+        way = np.array([along[1], -along[0], 0.0])          # a beam shines to the right of p1 -> p2
+        dirs = _cone(rng, n, way, math.radians(0.5 * float(light.emisAngle)))
+        weight = dirs @ way if getattr(light, "lambert", False) else np.ones(n)
+        weight = np.clip(weight, 0.0, None)
+        return starts, dirs, power * weight / weight.sum()
+    if kind == "SingleRay":
+        a, b = _ends(light)
+        way = _lift((b - a) / np.linalg.norm(b - a))
+        return np.tile(_lift(a), (n, 1)), np.tile(way, (n, 1)), np.full(n, power / n)
+    if kind == "AngleSource":
+        a, b = _ends(light)
+        spread = float(light.emisAngle)
+        turn = math.atan2(b[1] - a[1], b[0] - a[0])
+        if not getattr(light, "symmetric", True):
+            turn += math.radians(0.5 * spread)               # it spreads to one side of the way to p2
+        way = np.array([math.cos(turn), math.sin(turn), 0.0])
+        return np.tile(_lift(a), (n, 1)), _cone(rng, n, way, math.radians(0.5 * spread)), np.full(n, power / n)
+    start, cloud = np.array([light.x, light.y, 0.0]), _cloud(s3)
+    half, way = math.pi, np.array([1.0, 0.0, 0.0])
+    if len(cloud):                                           # the cone round the sphere round the parts
+        middle = 0.5 * (cloud.min(axis=0) + cloud.max(axis=0))
+        radius, far = float(np.linalg.norm(cloud - middle, axis=1).max()), float(np.linalg.norm(middle - start))
+        if far > radius * (1.0 + 1e-9):
+            half, way = math.asin(radius / far), middle - start
+    share = 0.5 * (1.0 - math.cos(half))
+    return np.tile(start, (n, 1)), _cone(rng, n, way, half), np.full(n, power * share / n)
+
+
+def _light(s3: Scene3D, rays: int, seed: int) -> Any:
+    """The scene's lights' rays, as one `RaySet`."""
+    from ray_tracing_shapely.analysis.common_setups import RaySet  # noqa: PLC0415
+    rng = np.random.default_rng(seed)
+    bright = np.array([float(getattr(o, "brightness", 1.0)) for o in s3.lights])
+    if not bright.sum() > 0.0:
+        raise BlockTypeError("trace_3d: the scene's lights have no brightness")
+    share = bright / bright.sum()
+    count = np.maximum(1, np.floor(rays * share).astype(int))
+    sets = [_rays_of(o, int(n), s3.power_w * float(w), s3, rng)
+            for o, n, w in zip(s3.lights, count, share) if w > 0.0]
+    p, d, f = (np.concatenate(x) for x in zip(*sets))
+    return RaySet(p, d, f, 3, "the scene's lights", s3.power_w)
+
+
+# --- what a detector reads -----------------------------------------------------------------------------------
+
+def _segments(trace: Any) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Every straight stretch of every ray, scene frame: starts, steps to the end (a ray that left has a unit
+    step, and runs on), watts, and which ray's (negative, less one, for one that runs on)."""
+    from .events import DETECTOR, ESCAPED  # noqa: PLC0415
+    starts, steps, watts, owner = [], [], [], []
+    order = [0, 2, 1]                                        # the world's (x, y, z) is the scene's (a, c, b)
+    for k, r in enumerate(trace.records):
+        p = r.points[:, order]
+        left = r.end in (ESCAPED, DETECTOR)
+        last = len(p) - 1
+        for j in range(1, len(p)):
+            runs_on = left and j == last
+            starts.append(p[j - 1])
+            steps.append(r.directions[-1][order] if runs_on else p[j] - p[j - 1])
+            watts.append(float(r.flux[j]))
+            owner.append(-k - 1 if runs_on else k)
+    if not starts:
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0), np.zeros(0, int)
+    return np.array(starts), np.array(steps), np.array(watts), np.array(owner, int)
+
+
+def _read(t3: Trace3D, name: str) -> Tuple[np.ndarray, np.ndarray]:
+    """What each ray brings a detector, in watts, signed as the 2D detector signs it; and which rays cross it."""
+    s3, det = t3.scene_3d, t3.scene_3d.detectors[name]
+    a, b = _ends(det)
+    width = float(np.linalg.norm(b - a))
+    along = _lift((b - a) / width)
+    facing = np.array([along[1], -along[0], 0.0])             # light crossing p1 -> p2 from its left to its right
+    starts, steps, watts, owner = _segments(t3.trace)
+    rays = len(t3.trace.records)
+    got, met = np.zeros(rays), np.zeros(rays, bool)
+    if not len(starts):
+        return got, met
+    rel = starts - _lift(0.5 * (a + b))
+    h0, dh = rel @ facing, steps @ facing
+    h0[np.abs(h0) < 1e-9] = 0.0
+    h1 = np.where(owner < 0, np.where(dh > 0, np.inf, np.where(dh < 0, -np.inf, h0)), h0 + dh)
+    h1[np.abs(h1) < 1e-9] = 0.0
+    sign = np.where((h0 < 0) & (h1 >= 0), 1.0, np.where((h0 > 0) & (h1 <= 0), -1.0, 0.0))
+    hit = np.flatnonzero(sign)
+    at = rel[hit] - (h0[hit] / dh[hit])[:, None] * steps[hit]
+    u, c = at @ along, at[:, 2]
+    if s3.solid == "extrude":
+        inside = (np.abs(u) <= 0.5 * width) & (np.abs(c) <= 0.5 * s3.length_mm)
+    else:
+        inside = u * u + c * c <= 0.25 * width * width
+    hit = hit[inside]
+    sign = sign[hit]
+    if not getattr(det, "twoSided", True):
+        front = sign * getattr(det, "absorbingSide", 1) > 0
+        hit, sign = hit[front], sign[front]
+    if _kind(det) == "Photodetector":
+        sign = np.abs(sign)                                   # it reads what it absorbs, from either side
+    ray = np.where(owner[hit] < 0, -owner[hit] - 1, owner[hit])
+    np.add.at(got, ray, sign * watts[hit])
+    met[ray] = True
+    return got, met
+
+
+def _detector(t3: Trace3D, name: str, block_name: str) -> str:
+    if name not in t3.scene_3d.detectors:
+        raise BlockTypeError(f"{block_name}: no detector named {name!r}; "
+                             f"detectors: {', '.join(sorted(t3.scene_3d.detectors)) or 'none'}")
+    return name
+
+
+def _warn(message: str) -> None:
+    import warnings  # noqa: PLC0415
+    warnings.warn(message, BlockWarning, stacklevel=3)
+
+
+# --- the blocks ----------------------------------------------------------------------------------------------
+
+@block(inputs={"scene": (SCENE, "the 2D scene, from assemble; to be revolved it needs its axis, in assemble's axes"),
+               "solid": (Choice(SOLIDS), "how the section becomes solid: revolve, turned about the scene's axis (a round "
+                                         "lens, a round concentrator); extrude, swept out of the plane (a trough)"),
+               "length": (Optional_(Quantity("mm")), "with extrude: how deep the solid is, out of the plane"),
+               "power": (Quantity("W"), "the power the scene's lights give, all together")},
+       outputs={"scene_3d": SCENE_3D})
+def to_3d(scene: Any, solid: str, length: Optional[float] = None, power: float = 1.0) -> Scene3D:
+    """A 2D scene made solid: its elements revolved or extruded, its lights and detectors with them.
+
+    Raises:
+        BlockTypeError: An element or a light with no 3D form, named; one that is not symmetric about an axis it is
+            to be revolved about; no axis, no length, or no light.
+    """
+    return _solid(scene, solid, length, power)
+
+
+@block(inputs={"scene_3d": (SCENE_3D, "the solid scene, from to_3d"),
+               "rays": (INTEGER, f"how many rays the lights send, up to {MOST_RAYS}; more is slower and smoother"),
+               "max_bounces": (INTEGER, "the most surfaces a ray may meet"),
+               "seed": (INTEGER, "the start of the random numbers: the same seed, the same rays")},
+       outputs={"trace_3d": TRACE_3D})
+def trace_3d(scene_3d: Scene3D, rays: int = 10000, max_bounces: int = 40, seed: int = 1) -> Trace3D:
+    """The solid scene traced in 3D by Optiland, non-sequentially.
+
+    Raises:
+        BlockTypeError: A number of rays not from 1 to `MOST_RAYS`, or no bounce allowed.
+    """
+    from .compare_jobs import components_3d  # noqa: PLC0415
+    from .setup_trace import trace_setup_3d  # noqa: PLC0415
+    if not 1 <= rays <= MOST_RAYS:
+        raise BlockTypeError(f"trace_3d: rays is from 1 to {MOST_RAYS}, got {rays}")
+    if max_bounces < 1:
+        raise BlockTypeError(f"trace_3d: max_bounces is at least 1, got {max_bounces}")
+    return Trace3D(scene_3d, trace_setup_3d(components_3d(scene_3d.parts), _light(scene_3d, rays, seed),
+                                            max_depth=max_bounces, seed=seed))
+
+
+@block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"), "detector": (TEXT, "the detector's name")},
+       outputs={"reading": DELIVERED})
+def reading_3d(trace_3d: Trace3D, detector: str) -> Dict[str, Any]:
+    """The power one detector of the scene meets in 3D, in watts, with its noise.
+
+    Raises:
+        BlockTypeError: No detector of that name.
+    """
+    from ray_tracing_shapely.analysis.common_setups import Delivered  # noqa: PLC0415
+    got, met = _read(trace_3d, _detector(trace_3d, detector, "reading_3d"))
+    total, n, crossed = float(got.sum()), len(got), int(met.sum())
+    sigma = math.sqrt(max(float((got * got).sum()) - total * total / max(n, 1), 0.0))
+    if not crossed:
+        _warn(f"reading_3d: no light reached {detector!r}")
+    elif total < 0.0:
+        _warn(f"reading_3d: {detector!r} reads negative: most of its light crosses it from the back. Swap its p1 and p2")
+    elif crossed < FEW_RAYS:
+        _warn(f"reading_3d: {detector!r} was met by only {crossed} ray{'s' if crossed > 1 else ''}, so its reading is "
+              "rough. Raise trace_3d's rays")
+    return Delivered(total, sigma, trace_3d.scene_3d.power_w, crossed, n, detector).as_dict()
+
+
+@block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"),
+               "direction": (Optional_(DIRECTION), "the way the beam goes, [dx, dy] in the scene's plane; null: along "
+                                                   "the scene's axis")},
+       outputs={"tally": FAR_FIELD_TALLY})
+def far_field(trace_3d: Trace3D, direction: Any = None) -> Any:
+    """Where the light goes in the end: the power that left the scene, by the angle from the beam's axis.
+
+    Returns:
+        A `FarFieldTally`; the light sent back, or lost in the scene, is in its ``losses``.
+
+    Raises:
+        BlockTypeError: No direction, and a scene without an axis.
+    """
+    from ray_tracing_shapely.analysis.far_field import FarFieldTally  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.symmetry import scene_axes  # noqa: PLC0415
+    from .events import DETECTOR, ESCAPED  # noqa: PLC0415
+    s3, trace = trace_3d.scene_3d, trace_3d.trace
+    if direction is None:
+        axes = list(scene_axes(s3.scene).values())
+        if not axes:
+            raise BlockTypeError("far_field: which way does the beam go? The scene has no axis: give a direction")
+        direction = axes[0].direction
+    tally = FarFieldTally.empty()
+    tally.source_w, tally.rays = s3.power_w, len(trace.records)
+    gone = [r for r in trace.records if r.end in (ESCAPED, DETECTOR)]
+    if gone:
+        # the world's (x, y, z) is the scene's (a, c, b)
+        tally.add_rays([r.directions[-1][[0, 2, 1]] for r in gone], [r.flux[-1] for r in gone], _lift(direction))
+    tally.losses["absorbed"] = max(s3.power_w - sum(float(r.flux[-1]) for r in gone), 0.0)
+    return tally
+
+
+@block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"),
+               "detector": (Optional_(TEXT), "a detector's name: the rays that reach it are orange, the rest grey"),
+               "rays": (INTEGER, "how many of the rays are drawn; 0: none"),
+               "view": (Choice(("oblique", "side", "top", "end")),
+                        "where it is seen from: oblique, from a corner; side, as the 2D scene is; top; end, along x")},
+       outputs={"picture": PICTURE})
+def view_3d(trace_3d: Trace3D, detector: Optional[str] = None, rays: int = 60, view: str = "oblique") -> Picture:
+    """A picture of the solid scene: its parts, its detectors in blue, and some of its rays.
+
+    Raises:
+        BlockTypeError: A negative number of rays, or no detector of that name.
+    """
+    from .setup_trace import render_setup_3d  # noqa: PLC0415
+    if rays < 0:
+        raise BlockTypeError(f"view_3d: rays is 0 or more, got {rays}")
+    arrived = None if detector is None else _read(trace_3d, _detector(trace_3d, detector, "view_3d"))[1]
+    s3 = trace_3d.scene_3d
+    cloud = np.vstack([_cloud(s3), trace_3d.trace.rays.positions])
+    middle = 0.5 * (cloud.min(axis=0) + cloud.max(axis=0))
+    radius = max(1.05 * float(np.linalg.norm(cloud - middle, axis=1).max()), 1e-6)
+    panels, discs = [], []
+    for det in s3.detectors.values():
+        a, b = _ends(det)
+        if s3.solid == "extrude":
+            panels.append((a, b, s3.length_mm))
+        else:
+            discs.append((0.5 * (a + b), math.degrees(math.atan2(a[0] - b[0], b[1] - a[1])), np.linalg.norm(b - a)))
+    figure = render_setup_3d(trace_3d.trace, arrived=arrived, n_show=rays, end_length=2.0 * radius, cut_mm=radius,
+                             cut_centre=(middle[0], middle[1]), discs=discs, panels=panels,
+                             views=(view,))
+    return _as_picture(figure)
+
+
+def _as_picture(figure: Any) -> Picture:
+    """A matplotlib figure as a `Picture`: its PNG, in an SVG."""
+    import matplotlib.pyplot as plt  # noqa: PLC0415
+    data = io.BytesIO()
+    figure.savefig(data, format="png", dpi=90)
+    plt.close(figure)
+    png = data.getvalue()
+    width, height = (int.from_bytes(png[k:k + 4], "big") for k in (16, 20))
+    return Picture(f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                   f'viewBox="0 0 {width} {height}" width="{width}" height="{height}"><image width="{width}" height="{height}" '
+                   f'xlink:href="data:image/png;base64,{base64.b64encode(png).decode("ascii")}"/></svg>')
+
+
+# --- the template --------------------------------------------------------------------------------------------
+
+def _trace_3d_template() -> Dict[str, Any]:
+    def w(end: str) -> Dict[str, str]:
+        return {"from": end}
+    return {
+        "layout": "raytrace_3d",
+        "takes": ["solid.scene"],
+        "notes": ("In 3D:\n1. Say how the section becomes solid (solid: revolve or extrude; with extrude, its length), "
+                  "and the light's power.\n2. Run."),
+        "nodes": [
+            {"id": "solid", "block": "to_3d", "inputs": {"power": "1 W"}},
+            {"id": "traced_3d", "block": "trace_3d", "inputs": {"scene_3d": w("solid.scene_3d")}},
+            {"id": "reading_3d", "block": "reading_3d", "inputs": {"trace_3d": w("traced_3d.trace_3d"),
+                                                                   "detector": "screen"}},
+            {"id": "view_3d", "block": "view_3d", "inputs": {"trace_3d": w("traced_3d.trace_3d"),
+                                                              "detector": "screen"}},
+        ]}
+
+
+def _register() -> None:
+    from ray_tracing_shapely.graph.layout import LAYOUTS, Layout  # noqa: PLC0415
+    from ray_tracing_shapely.graph.templates import TEMPLATES  # noqa: PLC0415
+    first = LAYOUTS["raytrace_2d"]
+    LAYOUTS["raytrace_3d"] = Layout("raytrace_3d", "2D ray tracing, then 3D",
+                                    first.columns + ("3D scene", "3D trace", "3D readings, pictures"))
+    TEMPLATES["trace_3d"] = ("3D trace of a 2D scene", _trace_3d_template)
+
+
+_register()
+
+__all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "far_field", "reading_3d", "to_3d", "trace_3d", "view_3d"]
