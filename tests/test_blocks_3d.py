@@ -242,3 +242,83 @@ def test_a_far_field_needs_a_direction():
         "to_3d", "scene_3d", scene=_scene(BEAM, SCREEN, axis=False), solid="extrude", length="1 mm"))
     with pytest.raises(BlockTypeError, match="no axis"):
         _call("far_field", "tally", trace_3d=traced)
+
+
+@pytest.mark.parametrize("absorbs, behind, left", [(True, 1.5, 1.5), (False, 3.0, 3.0)])
+def test_a_detector_that_absorbs_ends_the_light(absorbs, behind, left):
+    """Half the beam's area meets it; the screen behind, and the far field, have the rest."""
+    r = math.sqrt(0.5)
+    cell = {"object": {"type": "Photodetector", "p1": {"x": 5, "y": -r}, "p2": {"x": 5, "y": r}, "absorbs": absorbs},
+            "name": "cell"}
+    s3 = _call("to_3d", "scene_3d", scene=_scene(BEAM, SCREEN, cell), solid="revolve", power="3 W")
+    t3 = _call("trace_3d", "trace_3d", scene_3d=s3, rays=4000)
+    got = {n: _call("reading_3d", "reading", trace_3d=t3, detector=n)["power_w"] for n in ("cell", "screen")}
+    assert got["cell"] == pytest.approx(1.5, abs=0.08) and got["screen"] == pytest.approx(behind, abs=0.08)
+    assert _call("far_field", "tally", trace_3d=t3).losses["absorbed"] == pytest.approx(3.0 - left, abs=0.08)
+
+
+def test_a_round_detector_has_no_3d_form():
+    tube = {"object": {"type": "RoundDetector", "center": {"x": 5, "y": 0}, "radius": 1}, "name": "tube"}
+    with pytest.raises(BlockTypeError, match="RoundDetector, has no 3D form"):
+        _call("to_3d", "scene_3d", scene=_scene(BEAM, tube), solid="revolve")
+
+
+# --- lamps -----------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("solid", [{"solid": "revolve"}, {"solid": "extrude", "length": "1 mm"}])
+def test_a_flat_lamp_in_3d_is_a_lambertian_beam(solid):
+    """The same rays as the Beam it stands for."""
+    lamp = {"object": {**BEAM["object"], "type": "FlatLamp"}, "name": "lamp"}
+    beam = {"object": {**BEAM["object"], "emisAngle": 180.0, "lambert": True}, "name": "lamp"}
+    got, beam_s = (_read(_scene(x, SCREEN), rays=60000, **solid)["power_w"] for x in (lamp, beam))
+    assert got == beam_s > 0
+
+
+def test_a_round_lamp_revolved_is_a_ball():
+    """A Lambertian ball sends a disc the light a point at its middle would, seen whole: 1 of radius, 10 off, its
+    share of 4 pi."""
+    ball = {"object": {"type": "RoundLamp", "center": {"x": 0, "y": 0}, "radius": 0.5}, "name": "ball"}
+    got = _read(_scene(ball, SCREEN), rays=40000)
+    assert got["power_w"] == pytest.approx(0.5 * (1.0 - 10.0 / math.hypot(10.0, 1.0)), abs=5 * got["sigma_w"])
+
+
+def test_a_round_lamp_extruded_is_a_tube():
+    """A Lambertian tube between two long plates: each sees it as a wide lamp at its middle, by the angle it spans."""
+    tube = {"object": {"type": "RoundLamp", "center": {"x": 0, "y": 0}, "radius": 0.5}, "name": "tube"}
+    plate = {"object": {"type": "Detector", "p1": {"x": 1, "y": -100}, "p2": {"x": 1, "y": 100}}, "name": "screen"}
+    got = _read(_scene(tube, plate), rays=20000, solid="extrude", length="2000 mm")
+    assert got["power_w"] == pytest.approx(0.5, abs=0.02)
+
+
+def test_a_round_lamp_off_the_axis_is_not_revolved():
+    tube = {"object": {"type": "RoundLamp", "center": {"x": 0, "y": 3}, "radius": 1}, "name": "tube"}
+    with pytest.raises(BlockTypeError, match="'tube' is off the axis"):
+        _read(_scene(tube, SCREEN))
+
+
+def _lamp(x, p1, p2, **more):
+    return {"object": {"type": "FlatLamp", "p1": {"x": x, "y": p1}, "p2": {"x": x, "y": p2}, "emisAngle": 10.0, **more}, "name": f"lamp {p1}"}
+
+
+def _total(*lamps, **inputs):
+    scene = call_block("to_3d", {"scene": _scene(*lamps, SCREEN), "solid": "extrude", "length": "1 mm", **inputs})["scene_3d"]
+    return scene
+
+
+def test_lamps_with_a_power_share_by_it_and_set_the_whole():
+    from ray_tracing_shapely_optiland.blocks import _light
+    near, far = _lamp(0, -1, 1, power=300.0), _lamp(0, 100, 101, power=100.0, brightness=0.9)
+    scene = _total(near, far)
+    assert scene.power_w == pytest.approx(0.4)
+    rays = _light(scene, 4000, 1)
+    assert rays.flux[rays.positions[:, 1] < 50].sum() == pytest.approx(0.3)
+    with pytest.raises(BlockTypeError, match="not both"):
+        _total(near, power="1 W")
+
+
+def test_lamps_without_one_share_by_their_size():
+    """As they do in 2D, where a lamp's brightness is per length."""
+    from ray_tracing_shapely_optiland.blocks import _light
+    scene = _total(_lamp(0, -1, 1), _lamp(0, 100, 101))
+    rays = _light(scene, 3000, 1)
+    assert scene.power_w == 1.0 and rays.flux[rays.positions[:, 1] < 50].sum() == pytest.approx(2 / 3)

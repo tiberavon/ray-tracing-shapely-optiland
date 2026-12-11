@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ray-tracing-shapely-optiland"
-version = "0.1.8"
+version = "0.1.9"
 description = "3D verification of ray_tracing_shapely nonimaging-optics designs via Optiland's non-sequential ray tracer -- scene assembly, notebook-embedded visualization, and ray/run persistence"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -41,6 +41,8 @@ dependencies = [
     # declared_deps_check when the flow was added.
     # >=0.4.7: the free-form export (freeform_export) and the free-form tests import
     # optical_elements.freeform and sms3d, new in 0.4.7.
+    # >=0.4.11: the 3D blocks take the core's lamps (FlatLamp, RoundLamp, lamps_power) and
+    # absorbing detectors, new in 0.4.11.
     # >=0.4.10: the graph editor's blocks (blocks.py) register by the core's entry point and
     # use its block types and graph templates, new in 0.4.10.
     # >=0.4.9: setup_trace reads the core's common setups (analysis.common_setups:
@@ -52,7 +54,7 @@ dependencies = [
     # need 0.4.4's scene axis, attachment and assembly export, the revolved
     # trumpet's and the 3D invariants' 0.4.3's field_3d, generators and
     # flow-line designs.
-    "ray-tracing-shapely[radiometry,flows]>=0.4.10",
+    "ray-tracing-shapely[radiometry,flows]>=0.4.11",
     # 0.6.3 is the oldest release the tests pass on. Later Optiland changed the
     # plane intersection's signature and the self-intersection threshold;
     # geometry.PolygonPlaneGeometry follows whichever it finds.
