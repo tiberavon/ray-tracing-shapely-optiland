@@ -93,6 +93,7 @@ def _trace_fraction(n_sample: float, num_rays: int = 30_000, seed: int = 3) -> f
     return result.total_flux_detected / result.total_flux_in
 
 
+@pytest.mark.validation
 def test_below_target_gives_high_transmission_matching_fresnel_estimate():
     frac = _trace_fraction(1.20)
     # Two Fresnel losses at normal incidence, ideal TIR at M -- same estimate
@@ -101,6 +102,7 @@ def test_below_target_gives_high_transmission_matching_fresnel_estimate():
     assert frac == pytest.approx(expected, abs=0.03)
 
 
+@pytest.mark.validation
 def test_above_target_leaks_through_measuring_surface():
     frac_below = _trace_fraction(1.20)
     frac_above = _trace_fraction(1.50)

@@ -292,6 +292,7 @@ def test_the_3d_renderer_matches_optilands_lens_renderer_on_axis():
     assert ours.ComputeVisiblePropBounds() == pytest.approx(theirs.ComputeVisiblePropBounds(), abs=1e-9)
 
 
+@pytest.mark.validation
 def test_the_3d_renderer_puts_every_point_on_the_placed_solid():
     """Each drawn point, taken back into L2's frame by a rotation computed
     here (not by the renderer's code), sits on a vertex of the half-section

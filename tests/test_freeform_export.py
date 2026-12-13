@@ -58,6 +58,7 @@ def _sphere_face():
     return BSplineSurface.from_function(sag, ((-0.9, 0.9), (-0.8, 0.8)), (61, 61))
 
 
+@pytest.mark.validation
 def test_c_mfg_19_a_sphere_is_its_base_sphere():
     face = _sphere_face()
     e = export_forbes_q2d(face, SCALE, face="S")
@@ -82,6 +83,7 @@ def test_c_mfg_19_a_fold_is_not_a_polynomial():
     assert len(e.candidates) == 2
 
 
+@pytest.mark.validation
 def test_c_mfg_19_tolerances_and_refusals():
     face = _sphere_face()
     with pytest.raises(ExportError, match=r"departs from the design by [0-9.e-]+ µm \(tolerance 1e-09\)"):
@@ -105,6 +107,7 @@ def _singlet():
     return SingletLens(Scene(), radius_front=R, radius_back=-R, thickness=8.0, semi_diameter=12.0)
 
 
+@pytest.mark.validation
 def test_c_mfg_19_a_face_of_revolution():
     for f in ("S1", "S2"):
         e = export_forbes_q(_singlet(), f, SCALE_2D)
@@ -125,3 +128,30 @@ def test_c_mfg_19_a_face_of_revolution():
     with pytest.raises(ExportError, match="at least as many points"):
         export_forbes_q(_singlet(), "S1", SCALE_2D, fit_points=41, check_points=21)
     assert math.isfinite(e.radius)
+
+
+def test_c_mfg_19_the_exports_forms_and_refusals():
+    """The exact parts of the sphere, tolerance and revolution tests (their residuals are the validation tests'):
+    the orders and kind chosen, the units, the dictionary and keyword forms, and every refusal."""
+    face = _sphere_face()
+    e = export_forbes_q2d(face, SCALE, face="S")
+    assert e.orders == (2, 4) and e.check_points > e.fit_points
+    x, y = np.array([0.3, -0.5]), np.array([0.2, 0.6])
+    g, gmm = e.geometry(), e.geometry(units="mm")
+    assert np.allclose(np.asarray(gmm.sag(10 * x, 10 * y)), 10 * np.asarray(g.sag(x, y)), rtol=0, atol=1e-12)
+    assert e.to_dict()["type"] == "forbes_q2d" and e.to_dict()["units"] == "mm"
+    assert e.surface_kwargs(flip=True)["surface_type"] == "forbes_q2d"
+    with pytest.raises(ExportError, match=r"departs from the design by [0-9.e-]+ µm \(tolerance 1e-09\)"):
+        export_forbes_q2d(face, SCALE, ladder=((2, 4),), sag_tolerance_um=1e-9)
+    with pytest.raises(ExportError, match="at least as fine"):
+        export_forbes_q2d(face, SCALE, fit_points=(41, 41), check_points=(101, 31))
+    with pytest.raises(ExportError, match="outside the face's domain"):
+        export_forbes_q2d(face, SCALE, vertex=(1.0, 0.0))
+    with pytest.raises(ExportError, match="fit points cannot hold"):
+        export_forbes_q2d(face, SCALE, orders=(12, 14), fit_points=(9, 9), check_points=(11, 11))
+    disc = export_forbes_q2d(face, SCALE, region=lambda x, y: x * x + y * y <= 0.64)
+    assert disc.fit_points < e.fit_points
+    q = export_forbes_q(_singlet(), "S1", SCALE_2D)
+    assert q.kind == "q" and q.terms == 0 and q.within
+    with pytest.raises(ExportError, match="at least as many points"):
+        export_forbes_q(_singlet(), "S1", SCALE_2D, fit_points=41, check_points=21)

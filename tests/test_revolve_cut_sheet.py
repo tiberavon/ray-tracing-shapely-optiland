@@ -308,6 +308,7 @@ def test_every_meridional_ray_ends_in_3d_where_it_ends_in_2d_on_both_sides():
     assert faces == {"R.cap", "R.zone"}
 
 
+@pytest.mark.validation
 def test_every_ray_from_f1_that_meets_the_cut_reflector_reflects_through_f2():
     """The skew rays too. And none meets the removed half."""
     sheet, _ = _sheet()
@@ -460,6 +461,7 @@ def test_the_2d_renderer_draws_only_the_kept_side():
         assert xy[:, 0].min() > -1e-9 and np.hypot(*xy.T) == pytest.approx(B_)
 
 
+@pytest.mark.validation
 def test_the_3d_renderer_sweeps_only_the_kept_half():
     vtk = pytest.importorskip("vtk")
     from ray_tracing_shapely_optiland.visualization.renderers import RevolvedProfileSheetRenderer3D

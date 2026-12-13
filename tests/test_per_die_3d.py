@@ -50,6 +50,7 @@ def _die(name, a, c, roll=0.0, flux=1.0):
 DIES = [_die("red", 0.9, 0.4), _die("blue", -0.7, -1.1, roll=30.0, flux=2.0)]
 
 
+@pytest.mark.validation
 def test_c_field_14_bare_dies_traced_are_their_closed_forms_within_the_noise():
     traced = per_die_maps_3d({}, DIES, MAP, rays=160_000, chunks=8, seed=3)
     # a pixel's mean, not its centre: nine points a pixel
@@ -66,6 +67,7 @@ def test_c_field_14_bare_dies_traced_are_their_closed_forms_within_the_noise():
     assert k[0] in (1, 2) and k[1] == 3
 
 
+@pytest.mark.validation
 def test_c_koh_09_the_map_changes_no_ray_and_its_light_is_the_far_fields():
     inputs = {"source": {"spec": DIES[0]}, "n": 20_000, "seed": 2}
     without = revolved_chunk_job(inputs, None)
@@ -75,6 +77,7 @@ def test_c_koh_09_the_map_changes_no_ray_and_its_light_is_the_far_fields():
     assert through == pytest.approx(math.sin(math.atan(500.0 / 3.0)) ** 2, abs=1e-3)
 
 
+@pytest.mark.validation
 def test_c_koh_09_a_free_form_plate_is_one_of_the_jobs_parts():
     from ray_tracing_shapely.optical_elements.freeform import BSplineSurface
     k = [-4.0, -4.0, -4.0, -4.0, 4.0, 4.0, 4.0, 4.0]

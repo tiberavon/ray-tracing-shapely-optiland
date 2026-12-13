@@ -87,6 +87,7 @@ def test_c_bridge_22_in_plane_rays_leave_where_they_leave_the_2d_mirrors():
     assert np.abs(d3[k3, :2] - d2[k2, :2]).max() < 1e-9
 
 
+@pytest.mark.validation
 def test_c_bridge_22_a_trough_with_mirrored_ends_takes_all_of_its_cone(cmpc):
     c, open_, closed = cmpc
     rays = ConcentratorSetup().diffuse_rays(c.aperture_width, (0.0, c.aperture[0][1]), -90.0, half_angle_deg=40.0,

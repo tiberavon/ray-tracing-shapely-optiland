@@ -128,6 +128,7 @@ def _revolve(prism, n):
     return profile, RevolvedProfileSolid("L", profile, NSQMaterial(IdealMaterial(n=n)), cs=scene_placement(profile))
 
 
+@pytest.mark.validation
 def test_the_asphere_written_hyperbola_focuses_the_whole_beam_in_3d():
     _, lens = _revolve(_PlanoAsphere(Scene()), N)
     assert lens.surface_kinds["S2"] == "asphere"
@@ -243,6 +244,7 @@ def _exits_2d():
     return sorted(out, key=lambda a: -a[1])
 
 
+@pytest.mark.validation
 def test_the_acl25416u_bends_every_ray_the_same_in_three_engines():
     # 2D against the revolved 3D solid, ray by ray, face by face
     profile = export_profile(_ACL25416U(Scene()), symmetry={"kind": "revolve", "axis": {

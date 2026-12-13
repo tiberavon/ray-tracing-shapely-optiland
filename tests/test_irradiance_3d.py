@@ -77,6 +77,34 @@ def test_a_pencil_off_the_plane_lands_at_its_own_b_and_c():
     assert imap.flux_on_map == pytest.approx(flux.sum())
 
 
+def test_a_coarse_map_is_summarised_and_plotted(tmp_path):
+    """The form of `test_a_lens_lit_from_its_axis_gives_a_round_map_and_a_plot` on 500 rays (its roundness is
+    that test's): the map's summary, and the plot written as SVG and PNG with that summary."""
+    lens = SingletLens(Scene(), **LENS)
+    profile = export_profile(lens, symmetry={"kind": "revolve", "axis": lens.revolve_axis()},
+                             physical_params={}, numerical_params={})
+    scene = NSQScene()
+    scene.add_source("s", CoordinateSystem(x=-20.0, ry=math.pi / 2), ExtendedSourceConfig(
+        Spectrum.monochromatic(0.55), total_flux=1.0, width=1e-9, height=1e-9, half_angle_deg=30.0))
+    scene.component_registry.add("L", RevolvedProfileSolid("L", profile, NSQMaterial(IdealMaterial(n=1.5)),
+                                                           cs=scene_placement(profile)))
+    plane = ExitPlane.at((40.0, 0.0), 0.0)
+    imap = irradiance_map_3d(_trace(scene, 500), plane, half_size_mm=30.0, pixels=21)
+    s = imap.summary()
+    assert len(s["centroid_mm"]) == 2 and len(s["rms_width_mm"]) == 2
+    scene_2d = Scene()
+    scene_2d.add_object(SingletLens(scene_2d, **LENS))
+    scene_2d.add_object(build_source_2d(scene_2d, {"name": "s", "kind": "point", "position": [-20.0, 0.0],
+                                                   "direction_deg": 0.0, "emission": "uniform",
+                                                   "half_angle_deg": 30.0}, n_angles=11))
+    segments = Simulator(scene_2d, max_rays=2000, record_surface_hits=True).run_with_result(name="s").segments
+    profile_2d = line_profile(*exit_rays_2d(segments), plane, half_size_mm=30.0, bins=21)
+    out = save_irradiance_plot(imap, tmp_path / "plots" / "lens", profile_2d=profile_2d, title="singlet")
+    assert (tmp_path / "plots" / "lens.svg").is_file() and (tmp_path / "plots" / "lens.png").is_file()
+    assert out["png_available"] and out["width"] > 0 and out["summary"] == json.loads(json.dumps(s))
+
+
+@pytest.mark.validation
 def test_a_lens_lit_from_its_axis_gives_a_round_map_and_a_plot(tmp_path):
     lens = SingletLens(Scene(), **LENS)
     profile = export_profile(lens, symmetry={"kind": "revolve", "axis": lens.revolve_axis()},

@@ -410,7 +410,7 @@ def span_outward_ray(profile: Dict[str, Any], short_label: str, distance: float)
     the solid along that span's own outward normal.
 
     Reads the normal straight from profile.json rather than re-deriving it
-    by trigonometry (contrast notebooks/optiland_nsq_refractometer_intro
+    by trigonometry (contrast notebooks/17_3d_verification_and_optiland/17_optiland_nsq_refractometer_intro
     .ipynb's ``outward_normal_angle`` helper, which had to compute this by
     hand because it had no profile.json to read it from) -- this is the
     concrete piece of by-hand bookkeeping this bridge removes.

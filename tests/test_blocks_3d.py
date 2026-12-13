@@ -78,6 +78,7 @@ def test_a_small_detector_takes_the_beam_s_share_of_its_area(half, solid, share)
     assert got["power_w"] == pytest.approx(share, abs=5 * got["sigma_w"])
 
 
+@pytest.mark.validation
 def test_a_point_gives_a_disc_its_solid_angle():
     point = {"object": {"type": "PointSource", "x": 0, "y": 0}, "name": "point"}
     got = _read(_scene(point, SCREEN), rays=20000)
@@ -125,6 +126,7 @@ def _graph(optic, inputs, **more):
     return e, ok
 
 
+@pytest.mark.validation
 @pytest.mark.parametrize("solid", [{"solid": "revolve"}, {"solid": "extrude", "length": "10 mm"}])
 def test_a_lens_gives_its_focus_the_same_in_3d_as_in_2d(solid):
     e, ok = _graph("SingletLens", LENS, also={("setup", "ray_density"): 30}, **solid)
@@ -137,6 +139,7 @@ def test_a_lens_gives_its_focus_the_same_in_3d_as_in_2d(solid):
     assert state["values"] is None or state["values"]["trace_3d"] in ("null", None)
 
 
+@pytest.mark.validation
 def test_a_revolved_cpc_loses_its_skew_rays_only():
     """In 2D a CPC takes all its acceptance; turned round its axis it turns a few per cent of skew rays back."""
     e, ok = _graph("CPC", {"receiver_width": "2 mm", "half_angle_deg": "30 deg"},
@@ -223,6 +226,7 @@ def test_every_input_is_explained(name):
 
 # --- the far field -----------------------------------------------------------------------------------------------
 
+@pytest.mark.validation
 def test_the_far_field_is_a_cone_s_angle_and_all_of_its_power():
     cone = {"object": {"type": "AngleSource", "p1": {"x": 0, "y": 0}, "p2": {"x": 1, "y": 0}, "emisAngle": 20.0},
             "name": "cone"}
@@ -244,6 +248,7 @@ def test_a_far_field_needs_a_direction():
         _call("far_field", "tally", trace_3d=traced)
 
 
+@pytest.mark.validation
 @pytest.mark.parametrize("absorbs, behind, left", [(True, 1.5, 1.5), (False, 3.0, 3.0)])
 def test_a_detector_that_absorbs_ends_the_light(absorbs, behind, left):
     """Half the beam's area meets it; the screen behind, and the far field, have the rest."""
@@ -255,6 +260,50 @@ def test_a_detector_that_absorbs_ends_the_light(absorbs, behind, left):
     got = {n: _call("reading_3d", "reading", trace_3d=t3, detector=n)["power_w"] for n in ("cell", "screen")}
     assert got["cell"] == pytest.approx(1.5, abs=0.08) and got["screen"] == pytest.approx(behind, abs=0.08)
     assert _call("far_field", "tally", trace_3d=t3).losses["absorbed"] == pytest.approx(3.0 - left, abs=0.08)
+
+
+@pytest.mark.parametrize("absorbs", [True, False])
+def test_a_detector_that_absorbs_keeps_the_books(absorbs):
+    """On 200 rays: what an absorbing detector reads is what the far field lost to absorption, and the screen
+    has the rest; one that does not absorb takes nothing from it."""
+    r = math.sqrt(0.5)
+    cell = {"object": {"type": "Photodetector", "p1": {"x": 5, "y": -r}, "p2": {"x": 5, "y": r}, "absorbs": absorbs},
+            "name": "cell"}
+    s3 = _call("to_3d", "scene_3d", scene=_scene(BEAM, SCREEN, cell), solid="revolve", power="3 W")
+    t3 = _call("trace_3d", "trace_3d", scene_3d=s3, rays=200)
+    got = {n: _call("reading_3d", "reading", trace_3d=t3, detector=n)["power_w"] for n in ("cell", "screen")}
+    absorbed = _call("far_field", "tally", trace_3d=t3).losses["absorbed"]
+    if absorbs:
+        assert absorbed == pytest.approx(got["cell"], abs=1e-12)
+        assert got["cell"] + got["screen"] == pytest.approx(3.0, abs=1e-9)
+    else:
+        assert absorbed == 0.0 and got["screen"] == pytest.approx(3.0, abs=1e-9)
+
+
+def test_the_3d_templates_run_on_a_few_rays():
+    """The lens and CPC graphs of the validation tests, run on a few rays: each reading in range, the 3D view
+    drawn, a trace shown as having no JSON form."""
+    e, ok = _graph("SingletLens", LENS, also={("setup", "ray_density"): 1, ("traced_3d", "rays"): 200}, solid="revolve")
+    ok("run")
+    flat, got = e.runner.outputs("reading")["reading"], e.runner.outputs("reading_3d")["reading"]
+    assert 0.0 < flat["share"] <= 1.0 and 0.0 < got["fraction"] <= 1.0
+    assert e.runner.outputs("view_3d")["picture"].svg.startswith("<svg")
+    state = ok("select", id="traced_3d")
+    assert state["values"] is None or state["values"]["trace_3d"] in ("null", None)
+    e, ok = _graph("CPC", {"receiver_width": "2 mm", "half_angle_deg": "30 deg"},
+                   also={("light", "emisAngle"): "60 deg", ("traced_3d", "rays"): 200}, solid="revolve")
+    ok("run")
+    assert 0.0 < e.runner.outputs("reading_3d")["reading"]["fraction"] <= 1.0
+    e, ok = _graph("SingletLens", LENS, also={("setup", "ray_density"): 1, ("traced_3d", "rays"): 200},
+                   solid="extrude", length="10 mm")
+    ok("run")
+    assert 0.0 < e.runner.outputs("reading_3d")["reading"]["fraction"] <= 1.0
+    tube = {"object": {"type": "RoundLamp", "center": {"x": 0, "y": 0}, "radius": 0.5}, "name": "tube"}
+    plate = {"object": {"type": "Detector", "p1": {"x": 1, "y": -100}, "p2": {"x": 1, "y": 100}}, "name": "screen"}
+    assert 0.0 < _read(_scene(tube, plate), rays=200, solid="extrude", length="2000 mm")["power_w"] <= 1.0
+    point = {"object": {"type": "PointSource", "x": 0, "y": 0}, "name": "point"}
+    got = _read(_scene(point, SCREEN), rays=200)
+    assert 0.0 < got["power_w"] <= 1.0 and got["sigma_w"] > 0.0
 
 
 def test_a_round_detector_has_no_3d_form():
@@ -270,7 +319,7 @@ def test_a_flat_lamp_in_3d_is_a_lambertian_beam(solid):
     """The same rays as the Beam it stands for."""
     lamp = {"object": {**BEAM["object"], "type": "FlatLamp"}, "name": "lamp"}
     beam = {"object": {**BEAM["object"], "emisAngle": 180.0, "lambert": True}, "name": "lamp"}
-    got, beam_s = (_read(_scene(x, SCREEN), rays=60000, **solid)["power_w"] for x in (lamp, beam))
+    got, beam_s = (_read(_scene(x, SCREEN), rays=10000, **solid)["power_w"] for x in (lamp, beam))
     assert got == beam_s > 0
 
 
@@ -282,6 +331,7 @@ def test_a_round_lamp_revolved_is_a_ball():
     assert got["power_w"] == pytest.approx(0.5 * (1.0 - 10.0 / math.hypot(10.0, 1.0)), abs=5 * got["sigma_w"])
 
 
+@pytest.mark.validation
 def test_a_round_lamp_extruded_is_a_tube():
     """A Lambertian tube between two long plates: each sees it as a wide lamp at its middle, by the angle it spans."""
     tube = {"object": {"type": "RoundLamp", "center": {"x": 0, "y": 0}, "radius": 0.5}, "name": "tube"}

@@ -82,6 +82,7 @@ def _arc():
     return np.column_stack([np.cos(a), np.sin(a)]), np.column_stack([-np.sin(a), np.cos(a)])
 
 
+@pytest.mark.validation
 def test_c_bridge_19_hits_are_the_cubics_roots_and_the_normal_the_curves():
     pts, tans = _arc()
     geom = ExtrudedSplineGeometry(pts, tans, 2.0)
@@ -211,6 +212,7 @@ def test_c_bridge_19_the_containment_check_reads_events_in_the_solids_frame(plat
 # --- crossed -----------------------------------------------------------------------
 
 
+@pytest.mark.validation
 def test_c_bridge_19_two_crossed_plates_spread_a_beam_over_a_square(plate):
     first = ExtrudedPolygonSolid("P1", plate, GLASS, end_caps="refract", name_prefix="P1.")
     second = ExtrudedPolygonSolid("P2", plate, GLASS, end_caps="refract", name_prefix="P2.",

@@ -84,6 +84,7 @@ def test_c_bridge_21_a_folded_mirror_focuses_each_quadrant():
         assert np.abs(tr.ends[q, :2] - F[:2]).max() < 1e-9
 
 
+@pytest.mark.validation
 def test_c_bridge_21_a_ray_off_the_face_is_counted_not_traced_silently():
     face = _paraboloid()
     faces = [SequentialFace.nurbs("M", nurbs_net(face), "mirror"), SequentialFace.plane("F", FOCAL)]

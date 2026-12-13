@@ -106,6 +106,7 @@ def _spot(plate, tx, ty, rays=4000):
     return end
 
 
+@pytest.mark.validation
 def test_c_k3d_04_cut_into_channels_the_lens_integrates_in_x_by_either_construction(plates):
     for tx in (-4.0, 4.0):                                                   # the base lens images a direction
         assert abs(np.median(_spot(plates["base"], tx, 0.0)[:, 0]) - F / 2 * tx / THETA) < 0.01
@@ -120,12 +121,14 @@ def test_c_k3d_04_cut_into_channels_the_lens_integrates_in_x_by_either_construct
         assert min(shares) > 0.9 and max(shares) - min(shares) < 0.03
 
 
+@pytest.mark.validation
 def test_c_k3d_04_in_y_it_is_not_integrated(plates):
     base = np.median(_spot(plates["base"], 0.0, 3.0)[:, 1])
     for method in ("edge", "mid"):
         assert abs(np.median(_spot(plates[method], 0.0, 3.0)[:, 1]) - base) < 0.01
 
 
+@pytest.mark.validation
 def test_c_bridge_20_a_b_spline_with_a_jump_traces_as_the_library_surface(plates):
     surface = plates["edge"].surface
     geometry = BSplineSurfaceGeometry.from_dict(surface)

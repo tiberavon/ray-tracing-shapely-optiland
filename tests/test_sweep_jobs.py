@@ -68,6 +68,7 @@ def test_c_bridge_23_a_chunk_is_a_function_of_its_seed_and_index():
     assert len({chunk_seed(7, k) for k in range(100)}) == 100
 
 
+@pytest.mark.validation
 @pytest.mark.parametrize("kind", ["disc", "dome"])
 def test_c_bridge_23_bare_lambertian_emitters_against_their_closed_forms(kind):
     src = {"kind": kind, "diameter_mm": 3.0, "flux_w": 1.0, "base_absorber_mm": 50.0}
@@ -106,6 +107,7 @@ class Telescope(RevolvedSweepSpec):
                 "source": {"kind": config["source"], "diameter_mm": 3.0, "flux_w": 1.0, "base_absorber_mm": 30.0}}
 
 
+@pytest.mark.validation
 def test_c_bridge_23_flux_is_conserved_through_the_mirrors(tmp_path):
     spec = Telescope()
     inputs = {**spec.scene({"travel": 0.0, "source": "dome"}, tmp_path), "n": 20_000, "seed": 3}
@@ -135,6 +137,7 @@ def test_c_bridge_23_a_sweep_on_local_workers_stores_what_is_traced_here(tmp_pat
             assert len(theta) == 180 and max(e) == pytest.approx(m["peak_mw_cm2_1m"])
 
 
+@pytest.mark.validation
 def test_c_bridge_23_recorded_paths_are_the_traced_rays_and_change_nothing(tmp_path):
     """A chunk asked to record rays traces the same rays: its tally and losses are those of the chunk
     traced without recording. The sweep records in the first chunk only, and the merge keeps them."""
@@ -159,6 +162,7 @@ def test_c_bridge_23_recorded_paths_are_the_traced_rays_and_change_nothing(tmp_p
     assert merged["data"]["paths"] == paths
 
 
+@pytest.mark.validation
 @pytest.mark.parametrize("kind", ["disc", "dome"])
 def test_c_bridge_23_an_emitter_off_the_axis_is_the_same_emitter_moved(kind):
     """``x_mm`` moves the emitter across the axis and changes nothing else: bare, its far field is the centred
@@ -212,6 +216,7 @@ class TwoKinds(Telescope):
         return rates.get(executor_kind, rates["local_process"])
 
 
+@pytest.mark.validation
 def test_c_flow_04_each_configuration_is_budgeted_at_its_own_rate(tmp_path):
     spec = TwoKinds()
     fast = spec.jobs({"travel": 0.0, "source": "disc", "rays": 4000, "kind": "fast"}, tmp_path, "local_process")

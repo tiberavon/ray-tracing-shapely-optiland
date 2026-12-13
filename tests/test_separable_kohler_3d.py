@@ -128,6 +128,7 @@ def _loss_2d(theta_deg):
     return [rows[k] for k in sorted(rows, key=lambda k: (k > 0, abs(k) if k > 0 else -abs(k)))]
 
 
+@pytest.mark.validation
 def test_c_k3d_01_flat_on_every_cell_keeps_its_light_and_tilted_in_x_each_column_loses_its_2d_share(array):
     straight = _cells(array, 0.0)
     assert len(straight["cells"]) == 16 and straight["kept"] > 0.999   # but the sliver between the junctions

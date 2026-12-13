@@ -100,6 +100,7 @@ def test_the_profiles_revolve_into_closed_solids_their_mirror_coated(profiles):
         assert {solid.label_of(f) for f in solid.surfaces} >= {top, mirror, "RIM"}
 
 
+@pytest.mark.validation
 def test_the_kohler_rx_lowers_the_hotspot_from_the_square_of_theta_over_theta_s_to_about_it(profiles):
     got = {(k, h): _sun(profiles[k], h, 12000) for k in ("rx", "krx") for h in (1.0, 2.0)}
     for h in (1.0, 2.0):
@@ -117,6 +118,7 @@ def test_the_kohler_rx_lowers_the_hotspot_from_the_square_of_theta_over_theta_s_
     assert all(v == 0.0 for v in got["rx", 1.0].profile[1:])
 
 
+@pytest.mark.validation
 def test_the_aplanats_sagittal_acceptance_is_its_meridional_one(profiles):
     for tilt in (3.0, 5.5):
         a = math.radians(tilt)

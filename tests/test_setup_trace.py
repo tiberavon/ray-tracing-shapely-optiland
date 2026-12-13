@@ -59,6 +59,7 @@ def _trace(cpc, tilt, n=600):
     return trace_setup_3d([sheet], rays)
 
 
+@pytest.mark.validation
 def test_cpc_accepts_within_its_angle_and_not_past_it(cpc):
     inside = _trace(cpc, 15.0)
     got = delivered_3d(inside, (0.0, 0.0), -90.0, 3.0)
@@ -87,6 +88,7 @@ def test_render_setup_3d(cpc):
     assert len(fig.axes) == 2 and np.asarray(fig.axes[0].images[0].get_array()).size > 0
 
 
+@pytest.mark.validation
 def test_a_moulded_reflectors_reflectance_is_the_traces(cpc):
     from ray_tracing_shapely.optical_elements.manufacturing.shell import REFLECTANCE
 
@@ -102,7 +104,7 @@ def test_a_moulded_reflectors_reflectance_is_the_traces(cpc):
     assert got.fraction < ideal.fraction
 
 
-def _slab_trace(n, seed=3):
+def _slab_trace(n, seed=3, n_rays=3000):
     from ray_tracing_shapely.optical_elements.prisms.base_prism import BasePrism
     from ray_tracing_shapely.optical_elements.roles import Mechanism
 
@@ -112,10 +114,23 @@ def _slab_trace(n, seed=3):
     gn.declare(slab, gn.Revolve((0.0, 0.0), (0.0, 1.0)))
     profile = export_profile(slab, physical_params={"n": n}, numerical_params={})
     (solid,) = components_3d([{"name": "slab", "profile": profile, "n": n}])
-    rays = ConcentratorSetup().rays(6.0, (0.0, 4.0), -90.0, n_rays=3000, sun=False, seed=seed)
+    rays = ConcentratorSetup().rays(6.0, (0.0, 4.0), -90.0, n_rays=n_rays, sun=False, seed=seed)
     return trace_setup_3d([solid], rays)
 
 
+def test_a_receiver_inside_a_part_counts_its_records():
+    """On 200 rays (the shares are the validation test's): a receiver inside the slab facing down gets none, and
+    each reading counts the records `arriving` finds."""
+    tr = _slab_trace(1.491, n_rays=200)
+    assert crossings_3d(tr, (0.0, 2.0), 90.0, 6.0).power_w == 0.0
+    quarter = crossings_3d(tr, (0.0, 2.0), -90.0, 3.0)
+    assert 0.0 < quarter.fraction <= 1.0
+    assert int(arriving(tr, (0.0, 2.0), -90.0, 3.0, receiver="inside").sum()) == quarter.rays_in
+    assert int(arriving(tr, (0.0, 0.0), -90.0, 6.0, receiver="face").sum()) == arrivals_3d(tr, (0.0, 0.0), -90.0,
+                                                                                            6.0).rays_in
+
+
+@pytest.mark.validation
 def test_a_receiver_inside_a_part_counts_each_ray_at_its_first_crossing():
     n = 1.491
     tr = _slab_trace(n)
@@ -135,6 +150,7 @@ def test_a_receiver_inside_a_part_counts_each_ray_at_its_first_crossing():
                                                                                             6.0).rays_in
 
 
+@pytest.mark.validation
 def test_an_immersed_receiver_counts_each_ray_once():
     from ray_tracing_shapely.optical_elements.prisms.base_prism import BasePrism
     from ray_tracing_shapely.optical_elements.roles import Mechanism
@@ -156,6 +172,7 @@ def test_an_immersed_receiver_counts_each_ray_once():
     assert got.rays_in <= rays.n_rays
 
 
+@pytest.mark.validation
 def test_a_coated_faces_loss_reaches_a_receiver_after_it():
     # a PMMA slab, its bottom a mirror; a narrow beam at 30° comes down through the top, reflects and goes back up:
     # a receiver where only the reflected light passes gets the mirror's reflectance of it, inside the slab

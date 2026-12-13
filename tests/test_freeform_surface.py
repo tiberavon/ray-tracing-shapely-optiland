@@ -208,6 +208,7 @@ def test_c_bridge_20_the_hit_and_normal_are_differentiable_at_the_geometry(torch
         assert float(origins.grad[k, axis]) == pytest.approx(fd, rel=1e-6, abs=1e-8)   # abs: the differences' round-off
 
 
+@pytest.mark.validation
 def test_c_bridge_20_a_traces_spatial_loss_is_differentiable_in_a_control_height(torch_backend):
     torch = torch_backend
     d0 = BSplineSurface.from_function(lambda x, y: (x ** 2 + y ** 2) / (2 * R) + 0.05 * x ** 3, DOMAIN, (7, 7),

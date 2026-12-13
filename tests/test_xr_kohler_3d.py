@@ -76,6 +76,7 @@ def _spot(xr, tilt_deg, rays=4000):
     return len(end) / met, end
 
 
+@pytest.mark.validation
 def test_c_k3d_02_traced_the_spot_is_the_receiver_and_its_edges_hold_as_in_the_reference(xr):
     design = xr[0]
     spots = {}

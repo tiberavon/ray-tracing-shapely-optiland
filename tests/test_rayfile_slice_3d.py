@@ -82,6 +82,7 @@ def test_meridional_records_trace_the_same_in_2d_and_3d():
     assert len(diff) > 50 and diff.max() < 1e-7
 
 
+@pytest.mark.validation
 def test_the_difference_grows_with_the_skew_offset():
     rf = _disc(6000, 1, meridional=False)
     slc = slice_rayfile(rf, AT, 0.0, max_offset_mm=1.0)

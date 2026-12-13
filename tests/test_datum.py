@@ -77,6 +77,7 @@ def test_zero_offsets_put_each_element_where_scene_placement_does(assembly):
         assert np.abs(a[0] - b[0]).max() < 1e-12 and np.abs(a[1] - b[1]).max() < 1e-12
 
 
+@pytest.mark.validation
 def test_the_offsets_have_the_section_signs_and_read_back():
     datum = datum_cs({"point": [0.0, 0.0], "direction": [0.0, 1.0]})
     t0 = _get_transform(datum)[0]
@@ -164,6 +165,7 @@ def _glasses(scene_2d):
     return [(outline_coords(lens.path), 1.5)]
 
 
+@pytest.mark.validation
 def test_h_is_kept_by_a_coaxial_assembly_and_spread_at_a_decentred_lens(assembly):
     s, profiles = assembly
     owner = lambda name: name.split(".")[0]                                     # noqa: E731
@@ -174,3 +176,18 @@ def test_h_is_kept_by_a_coaxial_assembly_and_spread_at_a_decentred_lens(assembly
     off = assembly_invariants(_trace(_components(profiles, datum_cs(AXIS), lens_decenter=(0.0, 0.05)), specs),
                               AXIS, _glasses(s), owner)
     assert off.spread["lens"] > 1e-3 and off.spread.get("cpc", 0.0) < 1e-9
+
+
+def test_offsets_read_back_and_a_few_pencils_keep_h_exactly(assembly):
+    datum = datum_cs({"point": [0.0, 0.0], "direction": [0.0, 1.0]})
+    placed = place(datum, decenter=(0.05, -0.01), along=0.4, pivot_along=1.0)
+    got = offsets_of(placed, datum, pivot_along=1.0)
+    assert got["decenter"] == pytest.approx((0.05, -0.01), abs=1e-12) and got["along"] == pytest.approx(0.4)
+    assert got["tilt_deg"] == pytest.approx(0.0, abs=1e-12)
+    assert got["decenter_magnitude"] == pytest.approx(math.hypot(0.05, 0.01), abs=1e-12)
+    s, profiles = assembly
+    records = _trace(_components(profiles, datum_cs(AXIS)), _pencils(6))
+    inv = assembly_invariants(records, AXIS, _glasses(s), lambda name: name.split(".")[0])
+    assert inv.rays == len(records) == 6 and set(inv.events) <= {"lens", "cpc"}
+    assert inv.as_dict()["events"] == inv.events
+    assert max(inv.spread.values(), default=0.0) < 1e-9 and inv.worst_drift < 1e-9

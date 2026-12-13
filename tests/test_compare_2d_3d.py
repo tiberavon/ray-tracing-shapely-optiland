@@ -104,6 +104,7 @@ def test_a_revolved_lens_traces_the_same_ray_by_ray():
     assert ghosts and strict.summary()["differ"] == len(ghosts)
 
 
+@pytest.mark.validation
 def test_a_different_3d_lens_is_reported():
     bent = compare_2d_3d(lambda sc: {"L1": _lens_2d(sc)}, [_solid(radius_back=-15.0)], LENS_RAYS, plane=IMAGE)
     s = bent.summary()

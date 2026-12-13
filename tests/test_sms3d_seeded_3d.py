@@ -99,6 +99,7 @@ def _spot(plate, tx, ty):
     return c, math.sqrt(np.mean(np.sum((end - c) ** 2, axis=1)))
 
 
+@pytest.mark.validation
 def test_c_sms3d_05_each_design_front_lands_on_its_receiver_from_either_seed(plates):
     for plate in plates.values():
         for tx, receiver in ((THETA, 0.5), (-THETA, -0.5)):
@@ -106,6 +107,7 @@ def test_c_sms3d_05_each_design_front_lands_on_its_receiver_from_either_seed(pla
             assert abs(c[0] - receiver) < 1e-4 and abs(c[1]) < 1e-4 and rms < 3e-4
 
 
+@pytest.mark.validation
 def test_c_sms3d_05_the_seeds_shape_sets_the_other_field(plates):
     c_sms, rms_sms = _spot(plates["sms"], 0.0, THETA)
     c_line, rms_line = _spot(plates["line"], 0.0, THETA)

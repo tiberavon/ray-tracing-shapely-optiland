@@ -67,6 +67,7 @@ def _v_groove(i, x):
         d, walls = d - 2.0 * (d @ m) * m, walls + 1
 
 
+@pytest.mark.validation
 def test_c_retro_01_the_law_and_the_single_wall_share_are_a_v_grooves():
     n, s = np.array([[0.0, 0.0, 1.0]]), np.array([[1.0, 0.0, 0.0]])
     for across, along in ((0.0, 0.4), (0.2, 0.0), (-0.35, 0.5), (0.7, -0.3)):
@@ -90,20 +91,21 @@ def _ellipse():
     return ConicGeometry(2.0 * F1 * F2 / (F1 + F2), -e * e, 1.0)
 
 
-def _traced(mirror, x=0.1):
+def _traced(mirror, x=0.1, n_rays=1500):
     scene = NSQScene()
     scene.component_registry.add("m", SimpleNamespace(name="m", surfaces=[mirror]))
     scene.add_source("p", CoordinateSystem(x=x, z=F1, rx=math.pi), ExtendedSourceConfig(
         spectrum=Spectrum.monochromatic(0.55), total_flux=1.0, width=1e-9, height=1e-9, half_angle_deg=24.0))
     scene.add_detector("away", CoordinateSystem(z=-500.0), IrradianceDetectorConfig(width=1e-3, height=1e-3,
                                                                                      num_pixels_x=1, num_pixels_y=1))
-    res = scene.trace(num_rays=1500, seed=4, max_depth=10, backend=NumpyBackend(seed=4), record_paths=True)
+    res = scene.trace(num_rays=n_rays, seed=4, max_depth=10, backend=NumpyBackend(seed=4), record_paths=True)
     rays = split_rays(res.ray_paths["events"])
     m, d = np.array([r.points[1] for r in rays]), np.array([r.directions[2] for r in rays])    # as it left the mirror
     assert all(r.faces[0] == "m" for r in rays)
     return m, (m + d * ((F2 - m[:, 2]) / d[:, 2])[:, None])[:, :2], rays
 
 
+@pytest.mark.validation
 def test_c_retro_01_an_off_axis_points_image_is_turned_over_across_each_meridian_into_a_ring():
     m, smooth, _ = _traced(ReflectiveComponent(CoordinateSystem(), _ellipse(), 1.0, name="m"))
     at, law, _ = _traced(GroovedReflective(CoordinateSystem(), _ellipse(), 1.0, name="m", single="law"))
@@ -117,6 +119,27 @@ def test_c_retro_01_an_off_axis_points_image_is_turned_over_across_each_meridian
     assert (np.histogram(np.arctan2(law[:, 1], law[:, 0]), bins=12, range=(-math.pi, math.pi))[0] > 40).all()
 
 
+def test_c_retro_01_a_coarse_trace_is_turned_over_and_its_losses_booked():
+    mirror = GroovedReflective(CoordinateSystem(), _ellipse(), 0.9, name="m")
+    with pytest.raises(ValueError, match="no light"):
+        mirror.report()
+    m, smooth, _ = _traced(ReflectiveComponent(CoordinateSystem(), _ellipse(), 1.0, name="m"), n_rays=60)
+    at, law, _ = _traced(GroovedReflective(CoordinateSystem(), _ellipse(), 1.0, name="m", single="law"), n_rays=60)
+    assert at == pytest.approx(m, abs=1e-12)
+    u = m[:, :2] / np.linalg.norm(m[:, :2], axis=1)[:, None]
+    assert law == pytest.approx(2.0 * np.sum(smooth * u, axis=1)[:, None] * u - smooth, abs=1e-9)
+    _, walls, rays = _traced(mirror, n_rays=60)
+    strayed = np.linalg.norm(walls - law, axis=1) > 1e-6
+    r = mirror.report(index=1.5)
+    assert set(r) >= {"single", "total"} and 0.0 <= r["single"] <= 1.0
+    one_meeting = np.array([list(x.faces) == ["m"] for x in rays])
+    left = np.array([x.flux[-1] for x in rays]) * len(rays)
+    assert left[one_meeting & strayed] == pytest.approx(0.9) and left[one_meeting & ~strayed] == pytest.approx(0.81)
+    mirror.clear()
+    assert mirror.hits == []
+
+
+@pytest.mark.validation
 def test_c_retro_01_what_meets_one_wall_is_reported_and_each_wall_takes_its_share():
     mirror = GroovedReflective(CoordinateSystem(), _ellipse(), 0.9, name="m")
     with pytest.raises(ValueError, match="no light"):

@@ -93,6 +93,7 @@ def test_the_central_channel_as_an_even_asphere(tir):
     assert optic.paraxial.f2() == pytest.approx(-asphere["radius"] / (N - 1.0), rel=1e-9)
 
 
+@pytest.mark.validation
 def test_the_conic_12a_bends_every_ray_as_the_2d_engine_does():
     c = TIRCollimator(Scene(), central="conic")
     front = {"vertex_z": c.lens_distance + c.center_thickness, "radius": -c.design["conic_R"],
@@ -104,6 +105,20 @@ def test_the_conic_12a_bends_every_ray_as_the_2d_engine_does():
     assert np.abs(out["angle_deg"]).max() > 0.1          # the conic is not exact: the agreement is
 
 
+def test_the_ring_channel_s_polynomial_bends_its_rays_exactly(tir):
+    c, faces = tir
+    mirror = fit_meridional_polynomial(*faces["22c"], degree=14)
+    assert mirror["sag_error"] < 1e-11 and mirror["slope_error_deg"] < 1e-9 and len(mirror["coefficients"][0]) == 15
+    optic = ring_channel_optic(faces["22b"][0], mirror, faces["22a"][0], N, image_z=60.0)
+    d = c.design
+    out = trace_from_focus(optic, np.linspace(d["phi_end"] + 1e-9, d["phi_start"] - 1e-9, 5))
+    assert out["y"].shape == out["z"].shape == (5, 5) and np.abs(out["angle_deg"]).max() < 1e-8
+    (z0, y0), (z1, y1) = faces["22c"][0][0], faces["22c"][0][-1]
+    assert (out["z"][2, -1], out["y"][2, -1]) == pytest.approx((z0, y0), abs=1e-6)
+    assert (out["z"][2, 0], out["y"][2, 0]) == pytest.approx((z1, y1), abs=1e-6)
+
+
+@pytest.mark.validation
 def test_the_ring_channel_meridionally(tir):
     c, faces = tir
     mirror = fit_meridional_polynomial(*faces["22c"], degree=14)
@@ -123,6 +138,7 @@ def test_the_ring_channel_meridionally(tir):
         assert _exit_2d({}, a) == pytest.approx(0.0, abs=2e-4)
 
 
+@pytest.mark.validation
 def test_a_coarse_polynomial_shows_in_the_beam(tir):
     c, faces = tir
     errors = []

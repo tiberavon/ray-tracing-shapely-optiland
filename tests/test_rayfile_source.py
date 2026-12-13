@@ -103,6 +103,7 @@ def test_wavelengths_come_from_the_files_spectrum_or_the_override(rayfile):
     assert list(mono.spectrum.wavelengths) == [0.6]
 
 
+@pytest.mark.validation
 def test_a_lambertian_file_traces_like_optilands_lambertian_source(tmp_path):
     n = 40_000
     pos, dirs = _lambertian(n, seed=11)

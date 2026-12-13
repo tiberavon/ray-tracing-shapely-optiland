@@ -103,3 +103,10 @@ select = ["F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A plain `pytest` runs the functional tests; `pytest -m validation` the
+# validation tests (a tolerance on a computed quantity); `pytest -m ""`
+# both. The release pull request into master runs both (Guards, satellites.yml).
+markers = [
+    "validation: checks a design's promise or a reference within a tolerance; runs at a release, not per pull request",
+]
+addopts = "-m 'not validation'"

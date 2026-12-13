@@ -142,6 +142,7 @@ def rotational():
     return profile, out
 
 
+@pytest.mark.validation
 def test_h_is_kept_along_a_rotational_cpc(rotational):
     profile, runs = rotational
     records = runs[19.0][1]
@@ -156,6 +157,7 @@ def _crossing(points, level):
     raise AssertionError(f"no crossing of {level}")
 
 
+@pytest.mark.validation
 def test_the_trough_is_a_step_and_the_rotational_cpc_is_rounded(rotational):
     _, runs = rotational
     t3d = {th: v[0] for th, v in runs.items()}
@@ -180,6 +182,7 @@ def test_the_trough_is_a_step_and_the_rotational_cpc_is_rounded(rotational):
     assert gn.reduction_report(s).exact_for == "all rays"
 
 
+@pytest.mark.validation
 def test_a_square_die_lights_a_revolve_with_c4():
     point = {"name": "p", "kind": "point", "position": [0.0, 2.2], "direction_deg": -90, "emission": "lambertian"}
     assert gn.light_group([point], AXIS).continuous == "rotation"

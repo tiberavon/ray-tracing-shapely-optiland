@@ -130,6 +130,7 @@ def test_polygon_contains_is_exact_for_a_non_convex_outline():
     assert geom.contains(xs, ys).tolist() == [True, True, True, False, False, False]
 
 
+@pytest.mark.validation
 def test_polygon_contains_in_numpy_is_the_edge_by_edge_count():
     """All the edges at once (`_contains_np`) is `contains`'s loop, on a many-sided wavy outline off the origin."""
     a = np.linspace(0.0, 2.0 * np.pi, 400, endpoint=False)
@@ -351,6 +352,7 @@ def test_reflect_span_needs_a_reflectance():
         )
 
 
+@pytest.mark.validation
 def test_a_perfect_mirror_hypotenuse_folds_like_tir():
     tir = _right_angle_transmission(_right_angle_profile("tir"))
     mirror = _right_angle_transmission(_right_angle_profile("reflect"), reflectances={"H": 1.0})

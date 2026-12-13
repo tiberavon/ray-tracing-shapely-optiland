@@ -117,6 +117,7 @@ def test_every_ray_has_exactly_one_birth():
     assert out["rows"] == []
 
 
+@pytest.mark.validation
 def test_tir_vs_transmit_path_signature_via_self_join():
     """The lineage's actual value: reconstruct which rays TIR'd at M (they
     go on to hit X) versus transmitted (no further hit) from the flat

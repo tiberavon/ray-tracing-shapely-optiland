@@ -60,6 +60,7 @@ def _circle(r, m=64):
     return np.column_stack([r * np.cos(a), r * np.sin(a)])
 
 
+@pytest.mark.validation
 def test_c_bridge_20_a_trimmed_face_is_met_at_its_first_root_inside_the_outline():
     surface = _wavy()
     outline = _circle(0.7)
@@ -111,6 +112,7 @@ def lens():
                              name_prefix="L.", coating=SimpleCoating(1.0, 0.0))
 
 
+@pytest.mark.validation
 def test_c_sms3d_03_the_fitted_lens_is_closed_and_images_each_input_onto_its_receiver(lens):
     rng = np.random.default_rng(4)
     xy = rng.uniform(-3.5, 3.5, size=(400, 2))

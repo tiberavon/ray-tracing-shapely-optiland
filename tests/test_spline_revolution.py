@@ -151,6 +151,7 @@ def _bowl(kind):
     return geom, p, t1, n_out, e2, rng
 
 
+@pytest.mark.validation
 @pytest.mark.parametrize("kind", ["revolved spline", "asphere", "extruded"])
 def test_a_ray_reflected_at_grazing_incidence_does_not_meet_the_surface_it_left(kind):
     """A steep wall met from inside at 70-89° and reflected: the reflected ray leaves the surface, so its next hit

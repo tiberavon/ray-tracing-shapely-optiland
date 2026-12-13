@@ -106,7 +106,9 @@ def fit_even_asphere(points: Sequence[Tuple[float, float]], normals: Sequence[Tu
 
     near = int(np.argmin(np.where(r > 0.0, r, np.inf)))
     x0 = np.r_[2.0 * sag[near] / r[near] ** 2, -1.0, np.zeros(terms)]
-    fit = least_squares(residual, x0, xtol=1e-15, ftol=1e-15, gtol=1e-15, max_nfev=50000)
+    # x_scale='jac': the conic and the r^4 term nearly trade off; unscaled, the fit crept along that valley
+    # until max_nfev (22 s); scaled, it converges in a few dozen evaluations to smaller residuals
+    fit = least_squares(residual, x0, x_scale="jac", xtol=1e-15, ftol=1e-15, gtol=1e-15, max_nfev=50000)
     z, dz = model(fit.x)
     coefficients = [0.0] + [float(fit.x[2 + i]) / scale ** (2 * i + 4) for i in range(terms)]
     return {"vertex_z": vertex_z, "radius": 1.0 / float(fit.x[0]), "conic": float(fit.x[1]),

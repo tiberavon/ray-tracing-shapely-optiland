@@ -121,6 +121,7 @@ def _worst_miss(lens):
     return worst
 
 
+@pytest.mark.validation
 def test_a_revolved_spline_glass_edge_focuses_as_its_2d_spline_does():
     # The face as a 17-point spline through the hyperbola: in 2D it
     # focuses collimated light to a spread set by the spline's accuracy; the revolved

@@ -27,6 +27,7 @@ this for the trumpet revolved, and not for the CPC.
 ===============================================================================
 """
 
+import pytest
 import math
 import warnings
 
@@ -63,6 +64,7 @@ def _trace(component, specs):
     return split_rays(result.ray_paths["events"])
 
 
+@pytest.mark.validation
 def test_the_revolved_trumpet_passes_every_ray_aimed_at_its_disk():
     s = Scene()
     t = Trumpet(s, 2.0, 0.6, 3.0, name="tr")

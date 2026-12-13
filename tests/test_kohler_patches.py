@@ -64,6 +64,7 @@ def test_a_patch_is_the_polygons_field():
     assert math.isclose(r.predicted[0, 0], 3.0 * want, rel_tol=1e-6)
 
 
+@pytest.mark.validation
 def test_the_lit_patch_is_the_sources_picture(array):
     full = cell_patches(array, (-5, 5), (-5, 5))
     assert len(full) == 16 and all(c.share > 0.99 for c in full)
@@ -76,6 +77,21 @@ def test_the_lit_patch_is_the_sources_picture(array):
         cell_patches(array, (3, -3), (0, 1))
 
 
+def test_a_coarse_plate_trace_gives_its_irradiance_and_losses(array):
+    """On 300 rays (the agreement with the patches is the validation test's): the traced irradiance and its noise
+    on the bins asked for, compared with the patches, and the losses by distance."""
+    t = trace_plate(array, (-3, 3), (-3, 3), 300, seed=2)
+    patches = cell_patches(array, (-3, 3), (-3, 3))
+    z, e = patches[0].z - 2.0, np.linspace(-2.2, 2.2, 5)
+    traced, noise = t.irradiance(e, e, z)
+    assert traced.shape == noise.shape == (4, 4) and np.all(noise >= 0.0)
+    r = patch_irradiance(patches, e, e, z, t.lstar, traced, noise)
+    assert r.predicted.shape == (4, 4) and np.isfinite(r.power_ratio)
+    loss = t.loss_by_distance(array)
+    assert {"total", "loss"} <= set(loss) and 0.0 <= loss["total"] <= 1.0
+
+
+@pytest.mark.validation
 def test_the_patch_sum_is_the_trace_within_the_noise(array):
     t = trace_plate(array, (-3, 3), (-3, 3), 12_000, seed=2)
     patches = cell_patches(array, (-3, 3), (-3, 3))

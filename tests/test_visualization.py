@@ -74,6 +74,7 @@ def test_extruded_polygon_solid_satisfies_compound_component_interface():
     assert type(solid.face("X")).__name__ == "RefractiveComponent"
 
 
+@pytest.mark.validation
 def test_registering_via_component_registry_traces_correctly():
     profile, solid = _solid(n_sample=1.20)
     scene = NSQScene()

@@ -69,6 +69,7 @@ def _births(spec, num_rays=20000):
             np.asarray(b["flux"]))
 
 
+@pytest.mark.validation
 def test_the_chip_spec_rebuilds_the_hand_placed_chip():
     cs, config = build_source_3d(CHIP)
     assert isinstance(config, ExtendedSourceConfig)

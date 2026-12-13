@@ -89,6 +89,7 @@ def _compare(element, axis, start, direction, **kw):
     return tr, worst
 
 
+@pytest.mark.validation
 def test_c_grin_03_a_revolved_singlet():
     lens = SingletLens(Scene(), radius_front=60.0, radius_back=-20.0, thickness=5.0, semi_diameter=10.0, n=1.5)
     tr, worst = _compare(lens, lens.revolve_axis(), (-20.0, 3.0, 4.0), (1.0, -0.1, -0.15))
@@ -100,6 +101,7 @@ def rxi():
     return RXIOpticDirect(Scene(), (-1.0, 0.0), (1.0, 0.0), theta_deg=10.0, n=1.5, edges="spline")
 
 
+@pytest.mark.validation
 @pytest.mark.parametrize("start, kinds", [
     ((4.5, 3.0, 0.0), ["refract", "reflect", "tir", "refract"]),          # top, MB, TIR at the top, cavity
     ((3.0, 3.0, 2.5), ["refract", "reflect", "reflect", "refract"]),      # top, MB, MT, cavity

@@ -98,6 +98,7 @@ def test_the_paths_add_up_to_the_detected_flux(scans):
         assert "closes" in sc.describe()
 
 
+@pytest.mark.validation
 def test_the_design_paths_carry_the_most(scans):
     plain, _ = scans
     top = {p.faces for p in plain.paths[:2]}
@@ -105,6 +106,7 @@ def test_the_design_paths_carry_the_most(scans):
     assert plain.flux_of("design") > 0.4 and plain.through("L.FL-in") == 0.0
 
 
+@pytest.mark.validation
 def test_the_lip_front_carries_design_light(scans):
     plain, lipped = scans
     twin = next(p for p in lipped.paths if p.faces == ("L.22b", "L.22c", "L.22a-lip"))
@@ -122,11 +124,17 @@ def test_no_design_is_refused():
 
 @pytest.fixture(scope="module")
 def kinded():
-    return _scan(False, kinds=True), _scan(True, kinds=True), _scan(True, kinds=True, bare=True)
+    return _scan(False, kinds=True), _scan(True, kinds=True)
+
+
+@pytest.fixture(scope="module")
+def bare():
+    """The lipped part with its sides glass: for the validation test only."""
+    return _scan(True, kinds=True, bare=True)
 
 
 def test_the_events_have_kinds_and_the_design_matches_by_kind(kinded):
-    plain, lipped, _ = kinded
+    plain, lipped = kinded
     assert plain.closes
     top = {(p.faces, p.kinds) for p in plain.paths[:2]}
     assert top == {(("L.22b", "L.22c", "L.22a"), ("refract", "tir", "refract")),
@@ -140,8 +148,9 @@ def test_the_events_have_kinds_and_the_design_matches_by_kind(kinded):
     assert lipped.through("L.FL-out") == 0.0
 
 
-def test_the_flange_tir_path_is_met_once_its_sides_are_glass(kinded):
-    _, lipped, bare = kinded
+@pytest.mark.validation
+def test_the_flange_tir_path_is_met_once_its_sides_are_glass(kinded, bare):
+    _, lipped = kinded
     assert bare.closes
     flange = next(p for p in bare.paths if p.faces == ("L.22b", "L.22c", "L.FL-out", "L.22a-lip"))
     assert flange.kinds == ("refract", "tir", "tir", "refract") and flange.kind == "stray" and flange.order == 1
@@ -149,6 +158,42 @@ def test_the_flange_tir_path_is_met_once_its_sides_are_glass(kinded):
     assert lipped.flux_of("design") == pytest.approx(bare.flux_of("design"), rel=0.05)
 
 
+def test_c_mfg_18_a_rough_face_is_set_its_tis_and_a_short_trace_closes():
+    lens = SingletLens(Scene(), radius_front=None, radius_back=-21.6, thickness=6.0, semi_diameter=10.0, n=1.5)
+    profile = export_profile(lens, symmetry={"kind": "revolve", "axis": lens.revolve_axis()},
+                             physical_params={}, numerical_params={})
+    plain = [sp["short_label"] for sp in profile["spans"] if sp.get("mechanism") is None]
+    assert plain
+    assert [sp["mechanism"] for sp in bare_glass(profile)["spans"] if sp["short_label"] in plain] == \
+        ["refract"] * len(plain)
+    assert [sp["mechanism"] for sp in bare_glass(profile, keep=plain)["spans"] if sp["short_label"] in plain] == \
+        [None] * len(plain)
+    assert [sp.get("mechanism") for sp in profile["spans"] if sp["short_label"] in plain] == [None] * len(plain)
+    solid = RevolvedProfileSolid("L", profile, NSQMaterial(IdealMaterial(n=1.5)), cs=scene_placement(profile))
+    info = harvey_face(solid.face("S1"), HarveyFinish(300.0), n=1.5, wavelength_um=0.55)
+    assert info["tis"] == tis(300.0, 0.55, 1.5) and info["lobe_in_hemisphere"] == lobe_in_hemisphere(0.01, 2.0)
+    assert info["scatter_fraction"] == min(info["tis"] / info["lobe_in_hemisphere"], 1.0)
+    assert solid.face("S1").scatter_fraction == info["scatter_fraction"]
+    scene = NSQScene()
+    scene.add_source("C", CoordinateSystem(x=-20.0, ry=math.pi / 2),
+                     CollimatedSourceConfig(Spectrum.monochromatic(0.55), total_flux=1.0, aperture_radius=5.0))
+    scene.component_registry.add(solid.name, solid)
+    scene.add_detector("D", CoordinateSystem(x=200.0, ry=math.pi / 2),
+                       IrradianceDetectorConfig(width=4000, height=4000, num_pixels_x=2, num_pixels_y=2))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = scene.trace(num_rays=1000, seed=5, max_depth=20, backend=NumpyBackend(seed=5), record_paths=True)
+    sc = stray_paths_3d(res.ray_paths["events"], design_events("L", lens.design_paths()), emitted=res.total_flux_in,
+                        detected=res.total_flux_detected, faces=faces_of(solid))
+    assert sc.closes
+    events = res.ray_paths["events"]
+    records = split_rays(events)
+    kinds = event_kinds(records, faces_of(solid), {int(i): float(w) for i, w in zip(events["ray_id"],
+                                                                                    events["wavelength"])})
+    assert "scatter" in {kinds[r.ray_id][0] for r in records if r.path and r.path[0] == "L.S1"}
+
+
+@pytest.mark.validation
 def test_c_mfg_18_a_rough_face_scatters_its_tis():
     """A plano face lit at normal incidence: its TIS, Optiland's lobe beyond β = 1 made up."""
     lens = SingletLens(Scene(), radius_front=None, radius_back=-21.6, thickness=6.0, semi_diameter=10.0, n=1.5)
