@@ -94,10 +94,45 @@ def test_the_light_is_booked(two_chunks):
     the entrance for n = 1.41 over a lambertian fill."""
     m = merge_chunks(two_chunks)
     assert m["launched_w"] == pytest.approx(2.0)
-    assert m["never_w"] + m["back_w"] + m["out_w"] + m["lost_w"] == pytest.approx(2.0, rel=1e-9)
+    assert m["missed_w"] + m["never_w"] + m["back_w"] + m["out_w"] + m["lost_w"] == pytest.approx(2.0, rel=1e-9)
     assert m["lost_w"] < 2e-3 * 2.0
     assert 0.04 < m["never_w"] / 2.0 < 0.10 and m["out_w"] > m["back_w"]
+    assert sum(m["out_by_face_w"].values()) == pytest.approx(m["out_w"], rel=1e-12)   # out, face by face
     assert PupilImages.from_dict(two_chunks[0]["images"]).rays == 1500
+
+
+def test_a_light_pipe_s_shaped_entry_is_its_input_face_wherever_it_is_lit_by_a_square():
+    """A LightPipe with a domed entry, placed 100 mm along a and lit by a 3 mm square: the input face is found
+    by its label (the dome does not lie on a = 0), so light reflected at it is booked as never entering, and
+    what leaves is booked by face, the tip apart from the wall."""
+    from ray_tracing_shapely.core.scene import Scene
+    from ray_tracing_shapely.optical_elements.light_pipe import LightPipe
+    from ray_tracing_shapely_optiland.eye_jobs import lambertian_square_rays
+
+    pipe = LightPipe(Scene(), centre_line=[("line", 12.0)], diameter=4.0, entry="convex", entry_params={"sag": 1.3},
+                     position=(100.0, 0.0))
+    profile = export_profile(pipe, symmetry={"kind": "revolve", "axis": pipe.revolve_axis()},
+                             physical_params={"n": 1.41}, numerical_params={})
+    assert build_part({"profile": profile, "n_index": 1.41})[1] == "part.IN"
+    rays = lambertian_square_rays(4000, 3.0, 89.99, 1, a_mm=98.5)
+    assert np.abs(rays.positions[:, 1:]).max() <= 1.5 and rays.positions[:, 0].min() == 98.5
+    inputs = {"profile": profile, "n_index": 1.41, "n": 4000, "seed": 1,
+              "source": {"square_mm": 3.0, "theta_max_deg": 89.99, "a_mm": 98.5, "power_w": 1.0},
+              "eye": {"centre": [112.0, 0.0, 0.0], "axis": [1, 0, 0], "thetas_deg": [0.0, 60.0]}}
+    out = eye_chunk_job(inputs, None)
+    assert 0.02 < out["never_w"] < 0.10                           # reflected at the dome: it is the input face
+    assert 0.3 < out["missed_w"] < 0.5                            # outside the pipe's rim, 1.5 mm from the square
+    assert set(out["out_by_face_w"]) == {"TIP", "W1"} and out["out_by_face_w"]["TIP"] > 0.4
+    total = out["missed_w"] + out["never_w"] + out["back_w"] + out["out_w"] + out["lost_w"]
+    assert total == pytest.approx(1.0, rel=1e-9)
+    # A housing that absorbs what misses the part: the pupil collects less at 60 deg, where the missed light goes,
+    # and the books do not change.
+    housed = eye_chunk_job({**inputs, "missed": "absorbed"}, None)
+    kept, absorbed = (PupilImages.from_dict(o["images"]).pupil_w for o in (out, housed))
+    assert absorbed[1] < kept[1] and absorbed[0] == pytest.approx(kept[0], rel=1e-12)
+    assert housed["missed_w"] == out["missed_w"]
+    with pytest.raises(ValueError, match="kept"):
+        eye_chunk_job({**inputs, "missed": "lost"}, None)
 
 
 class _Pipes(EyeSweepSpec):
@@ -118,5 +153,6 @@ def test_a_configuration_is_cut_into_chunks_and_merged(tmp_path):
     m = out["metrics"]
     assert m["rays"] == 2500 and m["launched_w"] == pytest.approx(2.0)
     assert m["E_per_w_entered"] == pytest.approx(m["E"] / m["entered_share"])
+    assert sum(v for k, v in m.items() if k.startswith("out_share_")) == pytest.approx(m["out_share"], rel=1e-12)
     assert [x for x, _ in out["curves"]["L11"]] == EYE["thetas_deg"]
     assert set(out["data"]) >= {"angles", "worst", "worst_E"}

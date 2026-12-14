@@ -21,6 +21,8 @@ traced, and returned.
   - Köhler optics: pairs of lenslet plates, one shifted or turned (`pair_components`); a dome of Köhler cells
     over a source, each face one exact surface (`ShellDomeSolid`).
   - Grooved mirrors: a mirror of revolution cut into radial V grooves (`GroovedReflective`).
+  - Light pipes: a bent pipe as a circle swept along its centre line, its tip revolved about the last
+    segment (`SweptProfileSolid`); a straight pipe, with its shaped tip and entry, as a solid of revolution.
   - Built solids read back to `profile.json` (`import_from_optiland`, `import_revolved_from_optiland`).
 - **Assemblies on an axis.** A 2D scene's symmetry axis becomes a datum frame; each element exported about it is
   placed by the six offsets of a rigid body (`datum`). `assembly_invariants` names the element that breaks the
@@ -49,7 +51,8 @@ traced, and returned.
 - **Sweeps.** A revolved scene traced over many configurations in seeded chunks, locally or on Modal
   (`RevolvedSweepSpec`). An interrupted sweep resumes from its finished chunks with the same result.
 - **Blocks for the graph editor.** Found by the core's graph editor and agents once installed: `to_3d` (a 2D scene
-  made solid), `trace_3d`, `reading_3d` (watts), `view_3d`, `far_field`. A graph template adds them to a 2D graph.
+  made solid), `trace_3d`, `reading_3d` (watts), `view_3d`, `far_field`, `light_by_face_3d` (where the light went,
+  face by face), `eye_exposure` and `irradiance_per_watt`. A graph template adds them to a 2D graph.
 - **Agent tools.** Read-only tools over a traced 3D scene and the 2D-against-3D comparison, registered in
   `ray_tracing_shapely`'s tool lists; the two comparison flows, registered among the flows started by name.
 
@@ -69,7 +72,7 @@ pip install ray-tracing-shapely-optiland
 pip install "ray-tracing-shapely-optiland[notebook]"   # with the inline notebook viewer
 ```
 
-Python 3.11 or newer, `ray_tracing_shapely` 0.6.0 or newer, Optiland 0.6.3 or newer. From a checkout:
+Python 3.11 or newer, `ray_tracing_shapely` 0.6.1 or newer, Optiland 0.6.3 or newer. From a checkout:
 `pip install -e ".[dev]"`.
 
 ## Citing

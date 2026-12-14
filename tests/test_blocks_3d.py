@@ -22,6 +22,7 @@ Small cases, each with its known answer
 import json
 import math
 
+import numpy as np
 import pytest
 
 from ray_tracing_shapely.blocks import BlockTypeError, BlockWarning, call_block, get_block
@@ -418,3 +419,81 @@ def test_a_light_pipe_guides_in_3d_where_a_lens_s_rim_absorbs():
         records = _call("trace_3d", "trace_3d", scene_3d=s3, rays=600, max_bounces=200).trace.records
         ends[name] = sum(r.end.startswith("absorbed") for r in records) / len(records)
     assert ends["pipe"] == 0.0 and ends["lens"] > 0.5
+
+
+@pytest.mark.parametrize("entry", ["convex", "concave"])
+def test_a_light_pipe_with_a_shaped_entry_revolves_to_a_closed_solid(entry):
+    # A 12 mm pipe whose input face is a dome or a dimple, lit from 2 mm in front of the face's plane: a closed
+    # solid of exact faces, so every ray leaves (nothing absorbed, nothing stuck), and light goes in through the
+    # shaped entry and out through the tip.
+    lamp = call_block("FlatLamp", {"p1": [-2.0, -1.5], "p2": [-2.0, 1.5], "emisAngle": "178 deg", "power": "1 W",
+                                   "name": "led"})["entry"]
+    pipe = call_block("LightPipe", {"centre_line": [["line", 12.0]], "diameter": "4 mm", "entry": entry,
+                                    "entry_params": {"sag": 1.3}, "tip": "concave", "tip_params": {"sag": 1.0},
+                                    "name": "pipe"})["entry"]
+    s3 = _call("to_3d", "scene_3d", scene=_scene(lamp, pipe), solid="revolve")
+    records = _call("trace_3d", "trace_3d", scene_3d=s3, rays=600, max_bounces=200).trace.records
+    assert all(r.end == "escaped" for r in records)
+    through = [r for r in records if [f for f in r.faces if f][:1] == ["pipe.IN"]
+               and [f for f in r.faces if f][-1:] == ["pipe.TIP"]]
+    assert len(through) > 0.1 * len(records)        # most of the light misses a 4 mm pipe 2 mm away
+
+
+# --- a light pipe's books, and the eye per watt out of its end -------------------------------------------------
+
+def _lit_pipe(rays=3000, tip="flat", tip_params=None):
+    """A 12 mm, 4 mm pipe with a dome entry, a 3 mm lamp 1.5 mm before its rim, traced in 3D."""
+    lamp = call_block("FlatLamp", {"p1": [-1.5, -1.5], "p2": [-1.5, 1.5], "emisAngle": "180 deg", "power": "1 W",
+                                   "name": "led"})["entry"]
+    pipe = call_block("LightPipe", {"centre_line": [["line", 12.0]], "diameter": "4 mm", "entry": "convex",
+                                    "entry_params": {"sag": 1.3}, "tip": tip, "tip_params": tip_params,
+                                    "name": "pipe"})["entry"]
+    s3 = _call("to_3d", "scene_3d", scene=_scene(lamp, pipe), solid="revolve")
+    return _call("trace_3d", "trace_3d", scene_3d=s3, rays=rays, max_bounces=200)
+
+
+def test_a_light_pipe_s_books_close_face_by_face():
+    t3 = _lit_pipe(tip="notch", tip_params={"w": 1.5, "h": 2.0})
+    out = call_block("light_by_face_3d", {"input_face": "pipe.IN", "end_faces": ["pipe.TIP", "pipe.TIP_RIM"]},
+                     {"trace_3d": t3})
+    b = out["books"]
+    total = b["missed_w"] + b["reflected_w"] + b["back_w"] + sum(b["out_w"].values()) + b["lost_w"]
+    assert total == pytest.approx(1.0, abs=1e-9) and b["lost_w"] < 1e-3 and b["detected_w"] == {}
+    assert set(b["out_w"]) == {"pipe.TIP", "pipe.TIP_RIM", "pipe.W1"}
+    assert float(out["end"]) == pytest.approx(b["out_w"]["pipe.TIP"] + b["out_w"]["pipe.TIP_RIM"])
+    assert float(out["entered"]) == pytest.approx(1.0 - b["missed_w"] - b["reflected_w"])
+    assert 0.2 < b["share"]["missed"] < 0.5 and b["share"]["end"] == pytest.approx(float(out["end"]))
+    # Without an input face, the light the entry reflects or sends back is light out by that face.
+    plain = call_block("light_by_face_3d", {}, {"trace_3d": t3})["books"]
+    assert plain["out_w"]["pipe.IN"] == pytest.approx(b["reflected_w"] + b["back_w"]) and plain["end_w"] == 0.0
+    with pytest.raises(BlockTypeError, match="no face 'pipe.TIP_RIM'.*pipe.IN"):
+        call_block("light_by_face_3d", {"end_faces": ["pipe.TIP_RIM"]}, {"trace_3d": _lit_pipe(rays=10)})
+
+
+def test_the_light_a_housing_would_stop_is_left_out_of_the_eye_and_the_eye_per_watt_out():
+    t3 = _lit_pipe()
+    kept = call_block("eye_exposure", {"centre": [12, 0]}, {"trace_3d": t3})
+    housed = call_block("eye_exposure", {"centre": [12, 0], "missed": "absorbed"}, {"trace_3d": t3})
+    by_angle = lambda out: {a["theta_deg"]: a["E"] for a in out["exposure"]["angles"]}       # noqa: E731
+    k, h = by_angle(kept), by_angle(housed)
+    assert h[0.0] == pytest.approx(k[0.0]) and h[90.0] < k[90.0]     # the lamp's own light, seen from the side
+    assert housed["angle"].unit == "deg" and float(housed["irradiance"]) == pytest.approx(h[float(housed["angle"])])
+    end = call_block("light_by_face_3d", {"end_faces": ["pipe.TIP"]}, {"trace_3d": t3})["end"]
+    per = call_block("irradiance_per_watt", {}, {"irradiance": housed["irradiance"], "power": end})
+    assert float(per["per_watt"]) == pytest.approx(0.1 * float(housed["irradiance"]) / float(end))
+    assert float(per["lambertian"]) == pytest.approx(1e3 / (math.pi * 20.0 ** 2))       # mW/cm^2 per W at 20 cm
+    assert float(per["hemisphere"]) == pytest.approx(0.5 * float(per["lambertian"]))
+    with pytest.raises(BlockTypeError, match="power must be positive"):
+        call_block("irradiance_per_watt", {"irradiance": "1 W/m^2", "power": "0 W"}, {})
+
+
+def test_a_revolved_flat_lamp_is_a_disc_or_a_square_of_its_width():
+    lamp = call_block("FlatLamp", {"p1": [0.0, -1.5], "p2": [0.0, 1.5], "emisAngle": "180 deg", "name": "led"})["entry"]
+    for shape, corner in (("disc", False), ("square", True)):
+        s3 = _call("to_3d", "scene_3d", scene=_scene(lamp, SCREEN), solid="revolve", flat_lights=shape)
+        assert SCENE_3D.parse(SCENE_3D.format(s3)).flat_lights == shape
+        starts = _call("trace_3d", "trace_3d", scene_3d=s3, rays=4000).trace.rays.positions
+        assert abs(starts[:, 1]).max() <= 1.5 and abs(starts[:, 2]).max() <= 1.5          # the world's y, z
+        assert (np.hypot(starts[:, 1], starts[:, 2]) > 1.5 + 1e-9).any() == corner        # a square's corners
+    with pytest.raises(BlockTypeError, match="flat_lights is for revolve"):
+        _call("to_3d", "scene_3d", scene=_scene(lamp, SCREEN), solid="extrude", length="3 mm", flat_lights="square")

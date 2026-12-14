@@ -20,6 +20,8 @@ From the 2D scene to a 3D trace
     assemble --> to_3d --> trace_3d --+--> reading_3d
                                       +--> view_3d
                                       +--> far_field --> beam_metrics (the core's)
+                                      +--> light_by_face_3d ---------+--> irradiance_per_watt
+                                      +--> eye_exposure (irradiance) +
 
 The core finds this module by its entry point (`blocks.registry.ENTRY_POINTS`),
 so its blocks are in the catalogue wherever this distribution is installed. The
@@ -67,7 +69,8 @@ import numpy as np
 from ray_tracing_shapely.blocks.registry import block
 from ray_tracing_shapely.blocks.types import (DELIVERED, DIRECTION, FAR_FIELD_TALLY, INTEGER, IRRADIANCE, JSON, PICTURE,
                                               POSITION, RADIANCE, SCENE, TEXT,
-                                              BlockTypeError, BlockWarning, Choice, Optional_, Picture, Quantity, ValueType, register_type)
+                                              BlockTypeError, BlockWarning, Choice, ListOf, Optional_, Picture, Quantity, ValueType,
+                                              register_type)
 
 SOLIDS = ("revolve", "extrude")
 #: The lights that have a 3D form.
@@ -96,6 +99,7 @@ class Scene3D:
         parts: Each element's entry for `compare_jobs.components_3d`.
         detectors: Its named detectors, by name.
         lights: Its lights.
+        flat_lights: How a revolved flat light (a lamp, a beam) is solid: ``"disc"`` or ``"square"``.
     """
 
     scene: Any
@@ -105,6 +109,7 @@ class Scene3D:
     parts: List[Dict[str, Any]]
     detectors: Dict[str, Any]
     lights: List[Any]
+    flat_lights: str = "disc"
 
     def __repr__(self) -> str:
         return f"Scene3D({self.solid}, parts={[p['name'] for p in self.parts]}, detectors={sorted(self.detectors)})"
@@ -132,11 +137,11 @@ class _Scene3DType(ValueType):
         if not isinstance(value, dict) or "scene" not in value or "solid" not in value:
             raise BlockTypeError(f"{where}: expected a 3D scene, from to_3d")
         return _solid(SCENE.parse(value["scene"], f"{where}.scene"), value["solid"], value.get("length_mm"),
-                      float(value.get("power_w", 1.0)))
+                      float(value.get("power_w", 1.0)), value.get("flat_lights", "disc"))
 
     def format(self, live):
         return {"scene": SCENE.format(live.scene), "solid": live.solid, "length_mm": live.length_mm,
-                "power_w": live.power_w}
+                "power_w": live.power_w, "flat_lights": live.flat_lights}
 
 
 class _Trace3DType(ValueType):
@@ -262,7 +267,8 @@ def _part(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Seq
     raise BlockTypeError(f"to_3d: {name!r}: {why}")
 
 
-def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional[float]) -> Scene3D:
+def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional[float],
+           flat_lights: str = "disc") -> Scene3D:
     from ray_tracing_shapely.analysis import scene_file as sf  # noqa: PLC0415
     from ray_tracing_shapely.optical_elements.generators import _is_light, _optics  # noqa: PLC0415
     from ray_tracing_shapely.optical_elements.sources import lamps_power  # noqa: PLC0415
@@ -274,6 +280,9 @@ def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional
             raise BlockTypeError(f"to_3d: the length must be positive, got {length_mm:g} mm")
     elif length_mm is not None:
         raise BlockTypeError("to_3d: a length is for extrude; a revolved solid has none")
+    if flat_lights != "disc" and solid != "revolve":
+        raise BlockTypeError("to_3d: flat_lights is for revolve; extruded, a flat light is a rectangle, its width by "
+                             "the length")
     total_mw = lamps_power(scene)
     if power_w is None:
         power_w = 1.0 if total_mw is None else total_mw / 1000.0
@@ -316,7 +325,7 @@ def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional
         if not getattr(obj, "name", None):
             obj.name = name                               # a sheet's spans are named after their mirrors
         parts.append(_part(obj, name, solid, length_mm, axes))
-    return Scene3D(scene, solid, length_mm, float(power_w), parts, detectors, lights)
+    return Scene3D(scene, solid, length_mm, float(power_w), parts, detectors, lights, flat_lights)
 
 
 # --- its light -----------------------------------------------------------------------------------------------
@@ -373,6 +382,8 @@ def _rays_of(light: Any, n: int, power: float, s3: Scene3D, rng: np.random.Gener
         along, width = (b - a) / np.linalg.norm(b - a), float(np.linalg.norm(b - a))
         if s3.solid == "extrude":
             u, c = (rng.random(n) - 0.5) * width, (rng.random(n) - 0.5) * s3.length_mm
+        elif s3.flat_lights == "square":                     # a square of side its width, square to the plane
+            u, c = (rng.random(n) - 0.5) * width, (rng.random(n) - 0.5) * width
         else:
             r, phi = 0.5 * width * np.sqrt(rng.random(n)), 2.0 * math.pi * rng.random(n)
             u, c = r * np.cos(phi), r * np.sin(phi)
@@ -559,16 +570,20 @@ def _warn(message: str) -> None:
                                          "lens, a round concentrator); extrude, swept out of the plane (a trough)"),
                "length": (Optional_(Quantity("mm")), "with extrude: how deep the solid is, out of the plane"),
                "power": (Optional_(Quantity("W")), "the power the scene's lights give, all together; without it, the lamps' own "
-                                                   "powers, or 1 W where they have none")},
+                                                   "powers, or 1 W where they have none"),
+               "flat_lights": (Choice(["disc", "square"]), "with revolve: a flat lamp or a beam becomes a disc as wide "
+                                                           "as it (disc), or a square of that side (square: an LED "
+                                                           "chip, its sides along the plane and across it)")},
        outputs={"scene_3d": SCENE_3D})
-def to_3d(scene: Any, solid: str, length: Optional[float] = None, power: Optional[float] = None) -> Scene3D:
+def to_3d(scene: Any, solid: str, length: Optional[float] = None, power: Optional[float] = None,
+          flat_lights: str = "disc") -> Scene3D:
     """A 2D scene made solid: its elements revolved or extruded, its lights and detectors with them.
 
     Raises:
         BlockTypeError: An element or a light with no 3D form, named; one that is not symmetric about an axis it is
             to be revolved about; no axis, no length, or no light.
     """
-    return _solid(scene, solid, length, power)
+    return _solid(scene, solid, length, power, flat_lights)
 
 
 @block(inputs={"scene_3d": (SCENE_3D, "the solid scene, from to_3d"),
@@ -653,7 +668,7 @@ def far_field(trace_3d: Trace3D, direction: Any = None) -> Any:
                         "where it is seen from: oblique, from a corner; side, as the 2D scene is; top; end, along x")},
        outputs={"picture": PICTURE})
 def view_3d(trace_3d: Trace3D, detector: Optional[str] = None, rays: int = 60, view: str = "oblique") -> Picture:
-    """A picture of the solid scene: its parts, its detectors in blue, and some of its rays.
+    """A picture of the solid scene: its parts, its detectors in blue, its flat lights in amber, and some of its rays.
 
     Raises:
         BlockTypeError: A negative number of rays, or no detector of that name.
@@ -666,16 +681,27 @@ def view_3d(trace_3d: Trace3D, detector: Optional[str] = None, rays: int = 60, v
     cloud = np.vstack([_cloud(s3), trace_3d.trace.rays.positions])
     middle = 0.5 * (cloud.min(axis=0) + cloud.max(axis=0))
     radius = max(1.05 * float(np.linalg.norm(cloud - middle, axis=1).max()), 1e-6)
-    panels, discs = [], []
+    panels, discs, lamps = [], [], {"discs": [], "panels": []}
     for det in s3.detectors.values():
         a, b = _ends(det)
         if s3.solid == "extrude":
             panels.append((a, b, s3.length_mm))
         else:
             discs.append((0.5 * (a + b), math.degrees(math.atan2(a[0] - b[0], b[1] - a[1])), np.linalg.norm(b - a)))
+    for light in s3.lights:                                  # the flat lights, as they shine in 3D
+        if _kind(light) not in ("Beam", "FlatLamp"):
+            continue
+        a, b = _ends(light)
+        if s3.solid == "extrude":
+            lamps["panels"].append((a, b, s3.length_mm))
+        elif s3.flat_lights == "square":
+            lamps["panels"].append((a, b, float(np.linalg.norm(b - a))))
+        else:
+            lamps["discs"].append((0.5 * (a + b), math.degrees(math.atan2(a[0] - b[0], b[1] - a[1])),
+                                   np.linalg.norm(b - a)))
     figure = render_setup_3d(trace_3d.trace, arrived=arrived, n_show=rays, end_length=2.0 * radius, cut_mm=radius,
                              cut_centre=(middle[0], middle[1]), discs=discs, panels=panels,
-                             views=(view,))
+                             light_discs=lamps["discs"], light_panels=lamps["panels"], views=(view,))
     return _as_picture(figure)
 
 
@@ -694,18 +720,22 @@ _MM = Quantity("mm")
                                                           "band round the axis; none: a pupil at one place only"),
                "estimate": (Choice(["scanned", "unbiased"]), "the radiance given on: scanned (the brightest spot, "
                                                              "biased up by noise: the safe side) or unbiased (one "
-                                                             "half of the rays finds it, the other measures it)")},
-       outputs={"exposure": JSON, "alpha": Quantity("rad"), "irradiance": IRRADIANCE,
+                                                             "half of the rays finds it, the other measures it)"),
+               "missed": (Choice(["kept", "absorbed"]), "the light that met no part: kept, it reaches the eye as it "
+                                                        "goes; absorbed, as by a housing round the parts, it does not")},
+       outputs={"exposure": JSON, "alpha": Quantity("rad"), "irradiance": IRRADIANCE, "angle": Quantity("deg"),
                 "radiance_11mrad": RADIANCE, "radiance_100mrad": RADIANCE})
 def eye_exposure(trace_3d: Trace3D, centre: Any, direction: Any = None, distance: float = 200.0, pupil: float = 7.0,
-                 collect: float = 20.0, symmetry: str = "revolve", estimate: str = "scanned") -> Dict[str, Any]:
+                 collect: float = 20.0, symmetry: str = "revolve", estimate: str = "scanned",
+                 missed: str = "kept") -> Dict[str, Any]:
     """What an eye collects from a 3D trace, at every viewing angle, and the worst case (`C-EYE-08`).
 
     A measurement, unweighted, and no verdict: weigh it (`hazard_weighted`, `hazard_weighted_radiance`) and
     classify it (`classify_iec62471`). ``irradiance`` is the highest on the pupil; ``radiance_11mrad`` and
     ``radiance_100mrad`` the highest over each field; ``alpha`` the apparent source's at the angle of the
-    highest 11 mrad radiance. Each may come from a different angle: together they are the worst case, and
-    ``exposure`` holds every angle.
+    highest 11 mrad radiance; ``angle`` the viewing angle of the highest irradiance. Each may come from a
+    different angle: together they are the worst case, and ``exposure`` holds every angle. With ``missed``
+    absorbed, a ray that met no part of the scene is left out, as a housing round the parts would stop it.
     """
     from ray_tracing_shapely.optical_elements.eye_safety.exposure_from_rays import (  # noqa: PLC0415
         FIELDS_MRAD, eye_exposure as measure,
@@ -717,8 +747,12 @@ def eye_exposure(trace_3d: Trace3D, centre: Any, direction: Any = None, distance
         if not axes:
             raise BlockTypeError("eye_exposure: which way is the axis? The scene has none: give a direction")
         direction = axes[0].direction
+    trace = trace_3d.trace
+    if missed == "absorbed":
+        from dataclasses import replace  # noqa: PLC0415
+        trace = replace(trace, records=[r for r in trace.records if any(r.faces)])
     try:
-        images = pupil_images_3d(trace_3d.trace, centre=(float(centre[0]), float(centre[1]), 0.0),
+        images = pupil_images_3d(trace, centre=(float(centre[0]), float(centre[1]), 0.0),
                                  axis=(float(direction[0]), float(direction[1]), 0.0), distance_mm=distance,
                                  pupil_mm=pupil, collect_mm=collect, symmetry=None if symmetry == "none" else symmetry)
     except ValueError as exc:
@@ -730,7 +764,97 @@ def eye_exposure(trace_3d: Trace3D, centre: Any, direction: Any = None, distance
         _warn(f"eye_exposure: the pupil collected at most {most} rays, so the exposure is rough. Raise "
               "trace_3d's rays, or widen collect")
     return {"exposure": exp.to_dict(), "alpha": exp.worst[11.0]["alpha_rad"], "irradiance": exp.worst_E["E"],
-            "radiance_11mrad": exp.worst[11.0][key], "radiance_100mrad": exp.worst[100.0][key]}
+            "angle": exp.worst_E["theta_deg"], "radiance_11mrad": exp.worst[11.0][key], "radiance_100mrad": exp.worst[100.0][key]}
+
+
+def _faces_of(s3: Scene3D) -> List[str]:
+    """Every face of the scene's parts, as ``part.LABEL``."""
+    return sorted({f"{p['name']}.{sp['short_label']}" for p in s3.parts for sp in p["profile"]["spans"]})
+
+
+@block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"),
+               "input_face": (Optional_(TEXT), "the face the light goes in by, as part.LABEL (e.g. pipe.IN): a ray "
+                                               "that meets only it is reflected there, one that leaves by it after "
+                                               "going in is sent back; null: every face is a way out"),
+               "end_faces": (Optional_(ListOf(TEXT)), "the faces counted as the end, as part.LABEL (e.g. pipe.TIP, "
+                                                      "pipe.TIP_RIM): what leaves by them is end; null: none")},
+       outputs={"books": JSON, "end": Quantity("W"), "entered": Quantity("W")})
+def light_by_face_3d(trace_3d: Trace3D, input_face: Optional[str] = None,
+                     end_faces: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Where the light of a 3D trace went, face by face, in watts and as shares of the scene's power.
+
+    What met no part, what the input face reflected or let back out, what left by each face, and what was lost.
+
+    ``books`` holds ``missed`` (met no part), ``reflected`` (met only the input face), ``back`` (left by
+    the input face after going in), ``out`` (by face: the face each other ray left by), ``detected`` (by
+    absorbing detector) and ``lost`` (absorbed in a part, or still inside at the bounce limit); each in W,
+    with ``share``, each over the scene's power. ``entered`` is the power less what was missed and reflected;
+    ``end`` what left by the end faces.
+
+    Raises:
+        BlockTypeError: A face that no part of the scene has, named with the faces there are.
+    """
+    from .invariants import guide_end  # noqa: PLC0415
+    s3, faces = trace_3d.scene_3d, _faces_of(trace_3d.scene_3d)
+    for name in [input_face, *(end_faces or [])]:
+        if name is not None and name not in faces:
+            raise BlockTypeError(f"light_by_face_3d: no face {name!r}; the scene's faces: {', '.join(faces) or 'none'}")
+    books: Dict[str, Any] = {"missed": 0.0, "reflected": 0.0, "back": 0.0, "out": {}, "detected": {}}
+    for r in trace_3d.trace.records:
+        watts = float(r.flux[-1])
+        if r.end.startswith("absorbed at ") and r.end[len("absorbed at "):] in s3.detectors:
+            name = r.end[len("absorbed at "):]
+            books["detected"][name] = books["detected"].get(name, 0.0) + watts
+            continue
+        end = guide_end(r, input_face)
+        if end == "out" and not any(r.faces):
+            books["missed"] += watts
+        elif end == "never":
+            books["reflected"] += watts
+        elif end == "back":
+            books["back"] += watts
+        elif end == "out":
+            face = [f for f in r.faces if f][-1]
+            books["out"][face] = books["out"].get(face, 0.0) + watts
+    power = s3.power_w
+    kept = books["missed"] + books["reflected"] + books["back"] + sum(books["out"].values()) + sum(books["detected"].values())
+    books["lost"] = max(power - kept, 0.0)
+    books["out"] = dict(sorted(books["out"].items()))
+    entered = power - books["missed"] - books["reflected"]
+    end = sum(books["out"].get(f, 0.0) for f in (end_faces or []))
+    share = {k: (v / power if not isinstance(v, dict) else {f: w / power for f, w in v.items()})
+             for k, v in books.items()}
+    return {"books": {"power_w": power, **{f"{k}_w": v for k, v in books.items()}, "entered_w": entered, "end_w": end,
+                      "share": {**share, "entered": entered / power, "end": end / power}},
+            "end": end, "entered": entered}
+
+
+_PER_W = "mW/(cm^2*W)"
+
+
+@block(inputs={"irradiance": (IRRADIANCE, "an eye's irradiance, from eye_exposure"),
+               "power": (Quantity("W"), "the power it is per: what left the part's end, say (light_by_face_3d's end)"),
+               "distance": (_MM, "how far the eye is: for the two references")},
+       outputs={"per_watt": Quantity(_PER_W), "lambertian": Quantity(_PER_W), "hemisphere": Quantity(_PER_W)})
+def irradiance_per_watt(irradiance: float, power: float, distance: float = 200.0) -> Dict[str, Any]:
+    """An irradiance per watt of a power, as the eye's per watt out of a part's end: the lower, the wider.
+
+    The lower the eye's irradiance per watt out of the end, the wider the end spreads its light.
+
+    Beside it, the same per watt for two ends of the same power seen along their axis from ``distance``: a
+    Lambertian one, 1/(π d²), and one spreading its light evenly over the hemisphere, 1/(2π d²): from every
+    angle the same, the least that an end sending all its light forwards can give at its brightest angle.
+
+    Raises:
+        BlockTypeError: No power, or a distance that is not positive.
+    """
+    if not power > 0.0:
+        raise BlockTypeError(f"irradiance_per_watt: the power must be positive, got {power:g} W")
+    if not distance > 0.0:
+        raise BlockTypeError(f"irradiance_per_watt: the distance must be positive, got {distance:g} mm")
+    to_mw_cm2, d_cm = 0.1, 0.1 * distance                    # W/m^2 -> mW/cm^2; mm -> cm
+    lambertian = 1e3 / (math.pi * d_cm * d_cm)               # mW/cm^2 per W
+    return {"per_watt": to_mw_cm2 * irradiance / power, "lambertian": lambertian, "hemisphere": 0.5 * lambertian}
 
 
 def _as_picture(figure: Any) -> Picture:
@@ -777,4 +901,5 @@ def _register() -> None:
 
 _register()
 
-__all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "eye_exposure", "far_field", "reading_3d", "to_3d", "trace_3d", "view_3d"]
+__all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "eye_exposure", "far_field", "irradiance_per_watt",
+           "light_by_face_3d", "reading_3d", "to_3d", "trace_3d", "view_3d"]

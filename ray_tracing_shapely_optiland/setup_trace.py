@@ -281,7 +281,8 @@ def arriving(trace: SetupTrace3D, centre: Sequence[float], axis_deg: float, widt
 def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None, n_show: int = 80,
                     end_length: float = 0.0, cut_mm: Optional[float] = None,
                     cut_centre: Sequence[float] = (0.0, 0.0), part_opacity: float = 0.4,
-                    discs: Sequence[tuple] = (), tubes: Sequence[tuple] = (), panels: Sequence[tuple] = (), title: str = "",
+                    discs: Sequence[tuple] = (), tubes: Sequence[tuple] = (), panels: Sequence[tuple] = (),
+                    light_discs: Sequence[tuple] = (), light_panels: Sequence[tuple] = (), title: str = "",
                     views: Sequence[str] = ("oblique", "side", "top", "end"), seed: int = 0):
     """The parts and ``n_show`` of the rays, from four sides.
 
@@ -294,6 +295,7 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
             the axis, in blue.
         panels: Rectangular ones, each ``(p1 (a, b), p2 (a, b), length_mm)``: from p1 to p2, and along c, in blue.
         tubes: Tubular receivers to draw, each ``(centre (a, b), diameter_mm, length_mm)``, along c, in blue.
+        light_discs, light_panels: Emitters, as ``discs`` and ``panels``, in amber.
     """
     import vtk  # noqa: PLC0415
 
@@ -325,6 +327,10 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
         renderer.AddActor(_tube_actor(vtk, centre, diameter, length))
     for p1, p2, length in panels:
         renderer.AddActor(_panel_actor(vtk, p1, p2, length))
+    for centre, axis_deg, diameter in light_discs:
+        renderer.AddActor(_disc_actor(vtk, centre, axis_deg, diameter, colour=_AMBER))
+    for p1, p2, length in light_panels:
+        renderer.AddActor(_panel_actor(vtk, p1, p2, length, colour=_AMBER))
     rng = np.random.default_rng(seed)
     pick = rng.choice(len(trace.records), size=min(n_show, len(trace.records)), replace=False)
     good, bad = [], []
@@ -346,7 +352,10 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
     return show_views(renderer, views, title=title or None)
 
 
-def _disc_actor(vtk, centre: Sequence[float], axis_deg: float, diameter: float):
+_BLUE, _AMBER = (0.15, 0.35, 0.85), (0.95, 0.65, 0.10)
+
+
+def _disc_actor(vtk, centre: Sequence[float], axis_deg: float, diameter: float, colour: Sequence[float] = _BLUE):
     """A flat disc square to an in-plane axis, at a scene point, in the world (x = a, y = c, z = b)."""
     a = np.radians(axis_deg)
     disc = vtk.vtkRegularPolygonSource()
@@ -359,11 +368,11 @@ def _disc_actor(vtk, centre: Sequence[float], axis_deg: float, diameter: float):
     mapper.SetInputConnection(disc.GetOutputPort())
     actor = vtk.vtkActor()
     actor.SetMapper(mapper)
-    actor.GetProperty().SetColor(0.15, 0.35, 0.85)
+    actor.GetProperty().SetColor(*colour)
     return actor
 
 
-def _panel_actor(vtk, p1: Sequence[float], p2: Sequence[float], length: float):
+def _panel_actor(vtk, p1: Sequence[float], p2: Sequence[float], length: float, colour: Sequence[float] = _BLUE):
     """A rectangle from a scene point to another and ``length`` along c, in the world (x = a, y = c, z = b)."""
     plane = vtk.vtkPlaneSource()
     half = 0.5 * float(length)
@@ -374,7 +383,7 @@ def _panel_actor(vtk, p1: Sequence[float], p2: Sequence[float], length: float):
     mapper.SetInputConnection(plane.GetOutputPort())
     actor = vtk.vtkActor()
     actor.SetMapper(mapper)
-    actor.GetProperty().SetColor(0.15, 0.35, 0.85)
+    actor.GetProperty().SetColor(*colour)
     return actor
 
 

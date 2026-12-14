@@ -19,7 +19,7 @@ An eye's exposure as a sweep: a revolved part traced in chunks, each reduced
 to what a pupil collects
 ===============================================================================
 The job of one chunk of one configuration (`ray_tracing_shapely.flows.sweep`):
-a revolved solid and a lambertian disc in, a seeded chunk of rays traced in
+a revolved solid and a lambertian disc or square in, a seeded chunk of rays traced in
 Optiland's non-sequential engine with every path recorded, and the chunk
 reduced to its `PupilImages` (`C-EYE-08`), which chunks merge by adding. The
 paths are dropped as soon as the chunk is reduced, so a chunk's memory is its
@@ -38,22 +38,33 @@ container. Its inputs, in the 2D scene's frame (a, b, c), the part's axis +a:
                declare it instead, as a span's ``scatter``, which the part keeps)
     source     {"radius_mm", "theta_max_deg", "a_mm", "power_w"}: a lambertian disc
                square to the axis at ``a_mm``, emitting along +a within
-               ``theta_max_deg``; the chunk launches power_w * n / rays_total
+               ``theta_max_deg``; the chunk launches power_w * n / rays_total.
+               With ``"square_mm"`` in place of ``"radius_mm"``: a lambertian
+               square of that side, its sides along b and c
     eye        `exposure_from_rays.pupil_images`' keywords: {"centre": [a, b, c],
                "axis": [1, 0, 0], "distance_mm", "pupil_mm", "collect_mm",
                "thetas_deg", "pixel_mrad", "half_mrad", "symmetry"}
+    missed     optional, "kept" (the default) or "absorbed": what becomes of light
+               that meets no face of the part. Kept, it travels on and the pupil
+               may collect it; absorbed, it stops (an ideal black housing round
+               the source, which touches no light that meets the part)
     n, rays_total, seed, chunk, max_depth
 
 It returns the images in their compact form, and the light's bookkeeping in
-watts: ``launched_w``; ``never_w``, reflected at the input face without
+watts: ``launched_w``; ``missed_w``, met no face of the part; ``never_w``, reflected at the input face without
 entering; ``back_w``, out again through the input face; ``out_w``, out through
-any other face; ``lost_w``, the rest (ended inside: absorbed, or past ``max_depth``).
-"Per watt entered" divides by ``launched_w - never_w``.
+any other face, and ``out_by_face_w``, the same by the face's short label (a
+light pipe's ``TIP`` and its walls apart); ``lost_w``, the rest (ended inside:
+absorbed, or past ``max_depth``). "Per watt entered" divides by
+``launched_w - missed_w - never_w``. The input face is the span labelled ``IN`` (a light
+pipe's, whatever its shape and wherever it is placed), else the span lying on
+a = 0.
 ===============================================================================
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import time
@@ -88,6 +99,20 @@ def lambertian_disc_rays(n: int, radius_mm: float, theta_max_deg: float, seed: i
     return RaySet(pos, d, np.full(n, power_w / n), 3, "disc", power_w)
 
 
+def lambertian_square_rays(n: int, side_mm: float, theta_max_deg: float, seed: int, *, a_mm: float = -0.01,
+                           power_w: float = 1.0) -> Any:
+    """A lambertian square ``side_mm`` across, square to the a axis at ``a_mm`` with its sides along b and c,
+    emitting along +a within ``theta_max_deg`` (cosine-weighted in the cone), as a 3D `RaySet` in the scene's
+    frame carrying ``power_w``."""
+    from ray_tracing_shapely.analysis.common_setups import RaySet  # noqa: PLC0415
+    rng = np.random.default_rng(seed)
+    pos = np.c_[np.full(n, float(a_mm)), (rng.random(n) - 0.5) * side_mm, (rng.random(n) - 0.5) * side_mm]
+    s2 = rng.random(n) * math.sin(math.radians(theta_max_deg)) ** 2
+    st, ct, ps = np.sqrt(s2), np.sqrt(1.0 - s2), 2.0 * np.pi * rng.random(n)
+    d = np.c_[ct, st * np.cos(ps), st * np.sin(ps)]
+    return RaySet(pos, d, np.full(n, power_w / n), 3, "square", power_w)
+
+
 def diffuse_faces(solid: Any, from_a_mm: float, fraction: float, transmissive_fraction: float = 0.5) -> List[str]:
     """Make every face of a revolved solid wholly beyond ``from_a_mm`` along its axis scatter ``fraction`` of the
     light into a lambertian lobe; the faces' short labels."""
@@ -104,13 +129,14 @@ def diffuse_faces(solid: Any, from_a_mm: float, fraction: float, transmissive_fr
 
 
 def build_part(inputs: Mapping[str, Any]) -> Any:
-    """The revolved solid of a job's inputs, and the name of its input face (the span lying on a = 0)."""
+    """The revolved solid of a job's inputs, and the name of its input face (the span labelled ``IN``, else the
+    span lying on a = 0)."""
     from optiland.materials import IdealMaterial  # noqa: PLC0415
     from optiland.nonsequential.materials.nsq_material import NSQMaterial  # noqa: PLC0415
     from .revolve import RevolvedProfileSolid, scene_placement  # noqa: PLC0415
     prof = {**inputs["profile"], "spans": [dict(sp, mechanism="refract") for sp in inputs["profile"]["spans"]]}
-    face_in = None
-    for sp in prof["spans"]:
+    face_in = next((sp["short_label"] for sp in prof["spans"] if sp["short_label"] == "IN"), None)
+    for sp in prof["spans"] if face_in is None else ():
         p0, p1 = prof["points"][sp["index_start"]], prof["points"][sp["index_end"] - 1]
         if abs(p0[0]) < 1e-9 and abs(p1[0]) < 1e-9:
             face_in = sp["short_label"]
@@ -124,12 +150,18 @@ def build_part(inputs: Mapping[str, Any]) -> Any:
 
 def _bookkeeping(records: Any, face_in: Optional[str]) -> Dict[str, float]:
     from .invariants import guide_end  # noqa: PLC0415
-    out = {"never": 0.0, "back": 0.0, "out": 0.0}
+    out = {"missed": 0.0, "never": 0.0, "back": 0.0, "out": 0.0}
+    by_face: Dict[str, float] = {}
     for r in records:
         end = guide_end(r, face_in)
+        if end == "out" and not any(r.faces):
+            end = "missed"
         if end in out:
             out[end] += float(r.flux[-1])
-    return {f"{k}_w": v for k, v in out.items()}
+        if end == "out":
+            face = [f for f in r.faces if f][-1].split(".")[-1]
+            by_face[face] = by_face.get(face, 0.0) + float(r.flux[-1])
+    return {**{f"{k}_w": v for k, v in out.items()}, "out_by_face_w": by_face}
 
 
 def eye_chunk_job(inputs: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
@@ -142,15 +174,23 @@ def eye_chunk_job(inputs: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
     if ctx is not None:
         ctx.progress(0, n, "rays traced")
     solid, face_in = build_part(inputs)
-    rays = lambertian_disc_rays(n, float(src["radius_mm"]), float(src["theta_max_deg"]), seed,
-                                a_mm=float(src.get("a_mm", -0.01)), power_w=power)
+    if "square_mm" in src:
+        rays = lambertian_square_rays(n, float(src["square_mm"]), float(src["theta_max_deg"]), seed,
+                                      a_mm=float(src.get("a_mm", -0.01)), power_w=power)
+    else:
+        rays = lambertian_disc_rays(n, float(src["radius_mm"]), float(src["theta_max_deg"]), seed,
+                                    a_mm=float(src.get("a_mm", -0.01)), power_w=power)
     t0 = time.perf_counter()
     trace = trace_setup_3d([solid], rays, max_depth=int(inputs.get("max_depth", MAX_DEPTH)), seed=seed)
     sim_s = time.perf_counter() - t0
     eye = dict(inputs["eye"])
-    images = pupil_images_3d(trace, centre=eye.pop("centre"), axis=eye.pop("axis"), **eye)
+    missed = inputs.get("missed", "kept")
+    if missed not in ("kept", "absorbed"):
+        raise ValueError(f"missed is 'kept' or 'absorbed', got {missed!r}")
+    seen = trace if missed == "kept" else dataclasses.replace(trace, records=[r for r in trace.records if any(r.faces)])
+    images = pupil_images_3d(seen, centre=eye.pop("centre"), axis=eye.pop("axis"), **eye)
     books = _bookkeeping(trace.records, face_in)
-    books["lost_w"] = max(power - sum(books.values()), 0.0)          # ended inside: absorbed, or out of depth
+    books["lost_w"] = max(power - sum(v for k, v in books.items() if k != "out_by_face_w"), 0.0)   # absorbed, or out of depth
     del trace
     if ctx is not None:
         ctx.progress(n, n, "rays traced")
@@ -165,7 +205,12 @@ def merge_chunks(results: List[Mapping[str, Any]], fields_mrad: Any = None) -> D
         FIELDS_MRAD, PupilImages, eye_exposure,
     )
     images = PupilImages.merge([PupilImages.from_dict(r["images"]) for r in results])
-    books = {k: sum(float(r.get(k, 0.0)) for r in results) for k in ("launched_w", "never_w", "back_w", "out_w", "lost_w")}
+    books: Dict[str, Any] = {k: sum(float(r.get(k, 0.0)) for r in results)
+                             for k in ("launched_w", "missed_w", "never_w", "back_w", "out_w", "lost_w")}
+    books["out_by_face_w"] = {}
+    for r in results:
+        for face, w in r.get("out_by_face_w", {}).items():
+            books["out_by_face_w"][face] = books["out_by_face_w"].get(face, 0.0) + float(w)
     return {"images": images, "exposure": eye_exposure(images, fields_mrad=fields_mrad or FIELDS_MRAD), **books,
             "rays": sum(int(r["rays"]) for r in results), "sim_s": sum(float(r["sim_s"]) for r in results)}
 
@@ -222,12 +267,15 @@ class EyeSweepSpec(SweepSpec):
     def merge(self, config: Dict[str, Any], results: List[Dict[str, Any]]) -> Dict[str, Any]:
         m = merge_chunks(results)
         exp = m["exposure"]
-        entered = m["launched_w"] - m["never_w"]
+        entered = m["launched_w"] - m["missed_w"] - m["never_w"]
         metrics: Dict[str, Any] = {"rays": m["rays"], "sim_s": m["sim_s"], "launched_w": m["launched_w"],
                                    "entered_share": entered / m["launched_w"] if m["launched_w"] else float("nan"),
+                                   "missed_share": m["missed_w"] / m["launched_w"] if m["launched_w"] else float("nan"),
                                    "back_share": m["back_w"] / entered if entered else float("nan"),
                                    "out_share": m["out_w"] / entered if entered else float("nan"),
                                    "lost_share": m["lost_w"] / entered if entered else float("nan"),
+                                   **{f"out_share_{face}": w / entered if entered else float("nan")
+                                      for face, w in sorted(m["out_by_face_w"].items())},
                                    "E": exp.worst_E["E"], "E_theta_deg": exp.worst_E["theta_deg"],
                                    "E_rel_noise": exp.worst_E["rel_noise"]}
         for f, w in exp.worst.items():
@@ -252,4 +300,4 @@ def trace_here(spec: EyeSweepSpec, config: Dict[str, Any], folder: Path) -> Dict
 
 
 __all__ = ["MAX_DEPTH", "PROCEDURE", "EyeSweepSpec", "build_part", "diffuse_faces", "eye_chunk_job",
-           "lambertian_disc_rays", "merge_chunks", "trace_here"]
+           "lambertian_disc_rays", "lambertian_square_rays", "merge_chunks", "trace_here"]
