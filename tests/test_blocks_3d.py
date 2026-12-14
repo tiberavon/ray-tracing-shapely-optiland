@@ -372,3 +372,49 @@ def test_lamps_without_one_share_by_their_size():
     scene = _total(_lamp(0, -1, 1), _lamp(0, 100, 101))
     rays = _light(scene, 3000, 1)
     assert scene.power_w == 1.0 and rays.flux[rays.positions[:, 1] < 50].sum() == pytest.approx(2 / 3)
+
+
+# --- the eye's exposure, and a classification from it (C-EYE-08, C-EYE-09) ---------------------------------------
+
+@pytest.mark.validation
+def test_an_eye_sees_a_point_as_its_intensity_over_d_squared():
+    """A point of 1 W in every direction: E = (1 / 4 pi) / (0.2 m)^2 at 200 mm on its axis (C-EYE-08); the 3D
+    light is sent only towards the scene's parts, here the screen's cone. The block's outputs feed the
+    classification flow's block as they are (C-EYE-09)."""
+    point = {"object": {"type": "PointSource", "x": 0, "y": 0}, "name": "point"}
+    traced = _call("trace_3d", "trace_3d", rays=40000,
+                   scene_3d=_call("to_3d", "scene_3d", scene=_scene(point, SCREEN), solid="revolve", power="1 W"))
+    out = call_block("eye_exposure", {"centre": [0, 0]}, {"trace_3d": traced})
+    on_axis = next(a for a in out["exposure"]["angles"] if a["theta_deg"] == 0.0)
+    expected = 1.0 / (4 * math.pi) / 0.2 ** 2
+    assert on_axis["E"] == pytest.approx(expected, rel=5 * on_axis["E_rel_noise"] + 0.01)
+    assert float(out["irradiance"]) >= on_axis["E"] and out["irradiance"].unit == "W/m^2"   # the worst angle
+    assert float(out["alpha"]) < 0.011                          # a point: a small source
+    na = "not applicable"
+    c = call_block("classify_iec62471", {"actinic_uv": na, "near_uv": na, "retinal_thermal": na, "ir": na,
+                                         "blue_light_viewing": "table_6_1"},
+                   {"alpha": out["alpha"], "blue_light": out["irradiance"]})["classification"]
+    assert c["group"] in ("Exempt", "RG1", "RG2", "RG3") and c["limits"][0]["unit"] == "W/m^2"
+
+
+def test_an_eye_exposure_needs_an_axis():
+    traced = _call("trace_3d", "trace_3d", rays=10, scene_3d=_call(
+        "to_3d", "scene_3d", scene=_scene(BEAM, SCREEN, axis=False), solid="extrude", length="1 mm"))
+    with pytest.raises(BlockTypeError, match="axis"):
+        call_block("eye_exposure", {"centre": [0, 0]}, {"trace_3d": traced})
+
+
+def test_a_light_pipe_guides_in_3d_where_a_lens_s_rim_absorbs():
+    # A 70 mm rod lit from its input face: as a LightPipe every face is glass and the walls guide by total
+    # internal reflection; as a SingletLens of the same size the rim absorbs, as a lens's edge does in 3D.
+    lamp = call_block("FlatLamp", {"p1": [-0.01, -4.9], "p2": [-0.01, 4.9], "emisAngle": "178 deg", "power": "1 W",
+                                   "name": "led"})["entry"]
+    pipe = call_block("LightPipe", {"centre_line": [["line", 70.0]], "diameter": "10 mm", "name": "pipe"})["entry"]
+    rod = call_block("SingletLens", {"radius_front": None, "radius_back": None, "thickness": "70 mm",
+                                     "semi_diameter": "5 mm", "n": 1.41, "name": "pipe"})["entry"]
+    ends = {}
+    for name, part in (("pipe", pipe), ("lens", rod)):
+        s3 = _call("to_3d", "scene_3d", scene=_scene(lamp, part), solid="revolve")
+        records = _call("trace_3d", "trace_3d", scene_3d=s3, rays=600, max_bounces=200).trace.records
+        ends[name] = sum(r.end.startswith("absorbed") for r in records) / len(records)
+    assert ends["pipe"] == 0.0 and ends["lens"] > 0.5

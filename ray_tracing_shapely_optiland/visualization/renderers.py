@@ -417,6 +417,98 @@ class RevolvedProfileRenderer3D(ComponentRenderer3D):
         renderer.AddActor(actor)
 
 
+class SweptProfileRenderer3D(ComponentRenderer3D):
+    """Adds the vtkActors of a SweptProfileSolid: its tube, a circle of the pipe's radius carried along the
+    centre line (straight runs by their two ends, bends at every ``bend_step_deg``), its input disc and its
+    tip, the tip's half-section swept about the last run's axis as a revolved solid's is. World coordinates,
+    float64."""
+
+    #: Steps around the tube, and the step along a bend.
+    resolution = 96
+    bend_step_deg = 3.0
+
+    def render(self, component, renderer, theme=None) -> None:
+        try:
+            import vtk  # type: ignore[import]  # noqa: PLC0415
+        except ImportError:
+            return
+
+        sym = component.profile["symmetry"]
+        a = float(sym["diameter"]) / 2.0
+        a_end = a if sym.get("end_diameter") is None else float(sym["end_diameter"]) / 2.0
+        stations = []                                       # (centre (a, b), tangent (a, b), radius)
+        last = len(component.frames) - 2
+        for k, (kind, p, t, data) in enumerate(component.frames[:-1]):
+            if kind == "line":
+                end = (p[0] + data * t[0], p[1] + data * t[1])
+                stations += [(p, t, a), (end, t, a_end if k == last else a)]
+            else:
+                (cx, cy), ang = data
+                steps = max(2, int(math.ceil(abs(math.degrees(ang)) / self.bend_step_deg)))
+                for j in range(steps + 1):
+                    f = ang * j / steps
+                    c, s_ = math.cos(f), math.sin(f)
+                    rel = (p[0] - cx, p[1] - cy)
+                    stations.append(((cx + c * rel[0] - s_ * rel[1], cy + s_ * rel[0] + c * rel[1]),
+                                     (c * t[0] - s_ * t[1], s_ * t[0] + c * t[1]), a))
+        theta = 2.0 * np.pi * np.arange(self.resolution) / self.resolution
+        v = _get_transform(component.coordinate_system)[1] @ np.array([0.0, 1.0, 0.0])   # the plane's normal
+        grid = []
+        for (c, t, r) in stations:
+            centre, tangent = component.to_world(c), component.vector_to_world(t)
+            u = np.cross(tangent, v)
+            grid.append(centre[None, :] + r * (np.cos(theta)[:, None] * u[None, :] + np.sin(theta)[:, None] * v[None, :]))
+        actors = [_grid_actor(vtk, np.array(grid), closed=True)]
+        actors.append(_swept_actor(vtk, np.array([[0.0, 0.0, 0.0], [a, 0.0, 0.0]]), component.start_cs,
+                                   self.resolution))
+        tip = component.tip_profile
+        frame = _revolve_frame(tip)
+        for sp in tip["spans"]:
+            local = np.array([frame.to_world(tuple(q)) for q in tip["points"][sp["index_start"]:sp["index_end"]]])
+            actors.append(_swept_actor(vtk, local, component.end_cs, self.resolution))
+        color = (0.9, 0.9, 1.0)
+        if theme is not None:
+            from matplotlib.colors import to_rgb  # noqa: PLC0415
+
+            color = to_rgb(theme.parameters.get("lens.color", "#E5E5FF"))
+        for actor in actors:
+            prop = actor.GetProperty()
+            prop.SetOpacity(0.5)
+            prop.SetColor(color)
+            prop.SetSpecular(1.0)
+            prop.SetSpecularPower(50.0)
+            renderer.AddActor(actor)
+
+
+def _revolve_frame(profile):
+    from ray_tracing_shapely_optiland.revolve import axis_frame  # noqa: PLC0415
+
+    return axis_frame(profile)
+
+
+def _grid_actor(vtk, grid, closed: bool = True):
+    """A vtkActor of quads over an (n, m, 3) grid of world points, rows joined in order, each row closed."""
+    n, m, _ = grid.shape
+    points = vtk.vtkPoints()
+    points.SetDataTypeToDouble()
+    points.SetNumberOfPoints(n * m)
+    for idx, xyz in enumerate(grid.reshape(-1, 3)):
+        points.SetPoint(idx, *xyz)
+    quads = vtk.vtkCellArray()
+    for i in range(n - 1):
+        for k in range(m if closed else m - 1):
+            k1 = (k + 1) % m
+            quads.InsertNextCell(4, (i * m + k, i * m + k1, (i + 1) * m + k1, (i + 1) * m + k))
+    poly = vtk.vtkPolyData()
+    poly.SetPoints(points)
+    poly.SetPolys(quads)
+    mapper = vtk.vtkPolyDataMapper()
+    mapper.SetInputData(poly)
+    actor = vtk.vtkActor()
+    actor.SetMapper(mapper)
+    return actor
+
+
 def _swept_actor(vtk, local, cs, resolution: int, azimuth_deg=None):
     """A vtkActor: the (r, 0, z) chain ``local`` swept about the local z axis
     at ``resolution`` angles, carried to the world in float64 by ``cs``

@@ -65,7 +65,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from ray_tracing_shapely.blocks.registry import block
-from ray_tracing_shapely.blocks.types import (DELIVERED, DIRECTION, FAR_FIELD_TALLY, INTEGER, PICTURE, SCENE, TEXT,
+from ray_tracing_shapely.blocks.types import (DELIVERED, DIRECTION, FAR_FIELD_TALLY, INTEGER, IRRADIANCE, JSON, PICTURE,
+                                              POSITION, RADIANCE, SCENE, TEXT,
                                               BlockTypeError, BlockWarning, Choice, Optional_, Picture, Quantity, ValueType, register_type)
 
 SOLIDS = ("revolve", "extrude")
@@ -678,6 +679,60 @@ def view_3d(trace_3d: Trace3D, detector: Optional[str] = None, rays: int = 60, v
     return _as_picture(figure)
 
 
+_MM = Quantity("mm")
+
+
+@block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"),
+               "centre": (POSITION, "the point the eye looks at, [x, y] in the scene's plane (mm): the source's exit"),
+               "direction": (Optional_(DIRECTION), "the axis the viewing angles are counted from, [dx, dy]; null: "
+                                                   "the scene's axis"),
+               "distance": (_MM, "from the centre to the eye (IEC 62471: 200 mm)"),
+               "pupil": (_MM, "the pupil's diameter (IEC 62471: 7 mm)"),
+               "collect": (_MM, "the collecting aperture, wider than the pupil for more rays; the result says how "
+                                "much a narrower one changes it"),
+               "symmetry": (Choice(["revolve", "none"]), "revolve: a solid of revolution, every ray counted in a "
+                                                          "band round the axis; none: a pupil at one place only"),
+               "estimate": (Choice(["scanned", "unbiased"]), "the radiance given on: scanned (the brightest spot, "
+                                                             "biased up by noise: the safe side) or unbiased (one "
+                                                             "half of the rays finds it, the other measures it)")},
+       outputs={"exposure": JSON, "alpha": Quantity("rad"), "irradiance": IRRADIANCE,
+                "radiance_11mrad": RADIANCE, "radiance_100mrad": RADIANCE})
+def eye_exposure(trace_3d: Trace3D, centre: Any, direction: Any = None, distance: float = 200.0, pupil: float = 7.0,
+                 collect: float = 20.0, symmetry: str = "revolve", estimate: str = "scanned") -> Dict[str, Any]:
+    """What an eye collects from a 3D trace, at every viewing angle, and the worst case (`C-EYE-08`).
+
+    A measurement, unweighted, and no verdict: weigh it (`hazard_weighted`, `hazard_weighted_radiance`) and
+    classify it (`classify_iec62471`). ``irradiance`` is the highest on the pupil; ``radiance_11mrad`` and
+    ``radiance_100mrad`` the highest over each field; ``alpha`` the apparent source's at the angle of the
+    highest 11 mrad radiance. Each may come from a different angle: together they are the worst case, and
+    ``exposure`` holds every angle.
+    """
+    from ray_tracing_shapely.optical_elements.eye_safety.exposure_from_rays import (  # noqa: PLC0415
+        FIELDS_MRAD, eye_exposure as measure,
+    )
+    from ray_tracing_shapely.optical_elements.symmetry import scene_axes  # noqa: PLC0415
+    from .setup_trace import pupil_images_3d  # noqa: PLC0415
+    if direction is None:
+        axes = list(scene_axes(trace_3d.scene_3d.scene).values())
+        if not axes:
+            raise BlockTypeError("eye_exposure: which way is the axis? The scene has none: give a direction")
+        direction = axes[0].direction
+    try:
+        images = pupil_images_3d(trace_3d.trace, centre=(float(centre[0]), float(centre[1]), 0.0),
+                                 axis=(float(direction[0]), float(direction[1]), 0.0), distance_mm=distance,
+                                 pupil_mm=pupil, collect_mm=collect, symmetry=None if symmetry == "none" else symmetry)
+    except ValueError as exc:
+        raise BlockTypeError(f"eye_exposure: {exc}") from None
+    exp = measure(images, fields_mrad=FIELDS_MRAD)
+    key = "L" if estimate == "scanned" else "L_unbiased"
+    most = int(np.max(images.pupil_rays)) if len(images.pupil_rays) else 0
+    if most < FEW_RAYS:
+        _warn(f"eye_exposure: the pupil collected at most {most} rays, so the exposure is rough. Raise "
+              "trace_3d's rays, or widen collect")
+    return {"exposure": exp.to_dict(), "alpha": exp.worst[11.0]["alpha_rad"], "irradiance": exp.worst_E["E"],
+            "radiance_11mrad": exp.worst[11.0][key], "radiance_100mrad": exp.worst[100.0][key]}
+
+
 def _as_picture(figure: Any) -> Picture:
     """A matplotlib figure as a `Picture`: its PNG, in an SVG."""
     import matplotlib.pyplot as plt  # noqa: PLC0415
@@ -722,4 +777,4 @@ def _register() -> None:
 
 _register()
 
-__all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "far_field", "reading_3d", "to_3d", "trace_3d", "view_3d"]
+__all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "eye_exposure", "far_field", "reading_3d", "to_3d", "trace_3d", "view_3d"]

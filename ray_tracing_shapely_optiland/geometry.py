@@ -17,9 +17,9 @@ limitations under the License.
 ===============================================================================
 GEOMETRY -- for Optiland NSQ: a flat polygon, a cut conic, a spline and an asphere of revolution,
 an extruded spline,
-a B-spline height field
+a B-spline height field, a torus section
 ===============================================================================
-Six geometries Optiland lacks. Two are subclasses of the nearest Optiland
+Seven geometries Optiland lacks. Two are subclasses of the nearest Optiland
 one that narrow only the aperture test: PolygonPlaneGeometry (below) and
 CutConicGeometry (a conic of revolution with a central hole and/or cut to
 an azimuth range; see its class docstring). The third,
@@ -33,7 +33,9 @@ extruded profile, with its own intersection and normals, a
 FinitePlaneGeometry subclass for the lowering only. The sixth,
 BSplineSurfaceGeometry, is a free-form height field z = S(x, y), a
 tensor-product B-spline, whose hit point and normal are differentiable in its
-control heights under Optiland's TorchBackend.
+control heights under Optiland's TorchBackend. The seventh, TorusSectionGeometry,
+is a section of a torus, the wall of a bend in a round pipe: its quartic solved
+exactly for every ray at once, a ConicGeometry subclass for the lowering only.
 
 PolygonPlaneGeometry is a flat surface bounded by an arbitrary simple polygon:
 the end cap an extruded profile needs, which none of Optiland's analytic
@@ -889,6 +891,149 @@ class AsphereRevolutionGeometry(ConicGeometry):
         facing = np.sum(d * normals_geom, axis=1, keepdims=True) > 0.0
         normals = np.where(facing, -normals_geom, normals_geom)
         return np.where(hit, best_t, np.inf), normals, hit, normals_geom
+
+
+class TorusSectionGeometry(ConicGeometry):
+    """A section of a torus: the wall of a bend in a round pipe.
+
+    In its own frame the torus's axis is z and its centre the origin: the points at distance
+    ``minor_radius`` from the circle of radius ``major_radius`` in the xy plane. The section keeps the
+    azimuths 0 <= phi <= ``angle_rad`` (phi from +x towards +y), so its two rims are circles of radius
+    ``minor_radius`` in the planes phi = 0 and phi = ``angle_rad``, centred on the major circle: where a
+    straight run's cylinder meets it.
+
+    Intersection, exact. A ray o + t d (d a unit vector) meets the torus where
+    (|p|**2 + R**2 - a**2)**2 = 4 R**2 (x**2 + y**2), a quartic in t. It is formed about the ray's point
+    nearest the centre and in units of R + a (so its coefficients stay of order one wherever the ray
+    starts), solved for every ray at once as the eigenvalues of its companion matrix, and each real root
+    polished by Newton's method on the quartic. A root is kept if the torus equation holds there, it lies
+    ahead of the ray (t > eps) and within the section's azimuths; the nearest is the hit. A ray that only
+    grazes the tube, its two crossings closer than the polish separates, can pass, as for the other curved
+    geometries. The normal is exact: from the major circle's nearest point to the hit, over a.
+
+    Why a ConicGeometry subclass: as for AsphereRevolutionGeometry, only so that the backends' lowering
+    accepts it; the conic parameters are placeholders (a flat disc of radius R + a). NumPy only, forward
+    only.
+
+    Attributes:
+        major_radius: R, the bend's radius at the pipe's centre line.
+        minor_radius: a, the pipe's radius (a < R).
+        angle_rad: The section's angle, in (0, 2 pi).
+    """
+
+    #: How far past its ends, in radians, the section's azimuth test reaches (a seam with its
+    #: neighbour is never left open by round-off).
+    SEAM = 1e-9
+
+    def __init__(self, major_radius: float, minor_radius: float, angle_rad: float) -> None:
+        if not 0.0 < float(minor_radius) < float(major_radius):
+            raise ValueError(f"a torus section needs 0 < minor_radius < major_radius, got {minor_radius}, "
+                             f"{major_radius}")
+        if not 0.0 < float(angle_rad) < 2.0 * math.pi:
+            raise ValueError(f"a torus section's angle is in (0, 2 pi), got {angle_rad}")
+        self.major_radius, self.minor_radius, self.angle_rad = float(major_radius), float(minor_radius), float(angle_rad)
+        super().__init__(math.inf, 0.0, self.major_radius + self.minor_radius)
+
+    # --- the surface ----------------------------------------------------------------
+
+    def residual(self, p):
+        """(rho - R)**2 + z**2 - a**2 at points ``p`` (N, 3): zero on the torus."""
+        p = np.asarray(p, dtype=float).reshape(-1, 3)
+        rho = np.hypot(p[:, 0], p[:, 1])
+        return (rho - self.major_radius) ** 2 + p[:, 2] ** 2 - self.minor_radius ** 2
+
+    def normal_at(self, p):
+        """The unit normal at points ``p`` (N, 3) on the torus, out of the tube."""
+        p = np.asarray(p, dtype=float).reshape(-1, 3)
+        rho = np.maximum(np.hypot(p[:, 0], p[:, 1]), 1e-300)
+        k = 1.0 - self.major_radius / rho
+        n = np.stack([p[:, 0] * k, p[:, 1] * k, p[:, 2]], axis=1)
+        return n / np.linalg.norm(n, axis=1, keepdims=True)
+
+    def in_section(self, p):
+        """Whether points ``p`` (N, 3) lie within the section's azimuths."""
+        p = np.asarray(p, dtype=float).reshape(-1, 3)
+        phi = np.arctan2(p[:, 1], p[:, 0])
+        phi = np.where(phi < -self.SEAM, phi + 2.0 * math.pi, phi)
+        return (phi >= -self.SEAM) & (phi <= self.angle_rad + self.SEAM)
+
+    def rim_points(self, theta):
+        """Points of the two rims (the circles at phi = 0 and phi = angle), in this frame."""
+        theta = np.asarray(theta, dtype=float)
+        out = []
+        for phi in (0.0, self.angle_rad):
+            radial = np.array([math.cos(phi), math.sin(phi), 0.0])
+            centre = self.major_radius * radial
+            out.append(centre[None, :] + self.minor_radius * (np.cos(theta)[:, None] * radial[None, :]
+                                                              + np.sin(theta)[:, None] * np.array([0.0, 0.0, 1.0])))
+        return np.concatenate(out)
+
+    def bounding_box(self, transform):
+        from optiland.nonsequential.components.geometry.base import AABB  # noqa: PLC0415
+
+        t_vec = np.array(transform[0], dtype=float)
+        rot = np.array(transform[1], dtype=float)
+        phi = np.linspace(0.0, self.angle_rad, 65)
+        R, a = self.major_radius, self.minor_radius
+        ring = np.stack([np.cos(phi), np.sin(phi)], axis=1)
+        pts = np.concatenate([np.c_[ring * rr, np.full(phi.size, z)] for rr in (R - a, R + a) for z in (-a, a)])
+        # the chord between samples bows out by at most (R + a)(1 - cos(step / 2))
+        pad = (R + a) * (1.0 - math.cos(0.5 * self.angle_rad / 64)) + 1e-9 * (R + a)
+        world = pts @ rot.T + t_vec
+        return AABB(world.min(axis=0) - pad, world.max(axis=0) + pad)
+
+    # --- intersection -----------------------------------------------------------------
+
+    def ray_intersect(self, origins, directions, eps=None):
+        o = np.asarray(origins, dtype=float).reshape(-1, 3)
+        d_in = np.asarray(directions, dtype=float).reshape(-1, 3)
+        count = o.shape[0]
+        length = np.linalg.norm(d_in, axis=1)
+        d = d_in / np.where(length > 0.0, length, 1.0)[:, None]
+        eps_arr = np.broadcast_to(np.asarray(1e-9 if eps is None else eps, dtype=float), (count,)).copy()
+        eps_arr = np.maximum(eps_arr, SPLINE_SELF_HIT * np.maximum(1.0, np.abs(o).max(axis=1) if count else 1.0))
+        R, a = self.major_radius, self.minor_radius
+        scale = R + a
+        best_t = np.full(count, np.inf)
+        t0 = -np.einsum("ij,ij->i", o, d)                          # the point nearest the centre
+        q = o + t0[:, None] * d
+        near = np.einsum("ij,ij->i", q, q) <= (scale * (1.0 + 1e-9)) ** 2
+        near &= np.abs(q[:, 2]) <= a * (1.0 + 1e-9) + np.abs(d[:, 2]) * scale * 2.0
+        idx = np.nonzero(near & (length > 0.0))[0]
+        if idx.size:
+            qq, dd = q[idx] / scale, d[idx]
+            G = np.einsum("ij,ij->i", qq, qq) + (R * R - a * a) / scale ** 2
+            r2 = (R / scale) ** 2
+            c2 = 2.0 * G - 4.0 * r2 * (dd[:, 0] ** 2 + dd[:, 1] ** 2)
+            c1 = -8.0 * r2 * (qq[:, 0] * dd[:, 0] + qq[:, 1] * dd[:, 1])
+            c0 = G * G - 4.0 * r2 * (qq[:, 0] ** 2 + qq[:, 1] ** 2)
+            comp = np.zeros((idx.size, 4, 4))
+            comp[:, 1, 0] = comp[:, 2, 1] = comp[:, 3, 2] = 1.0
+            comp[:, 0, 3], comp[:, 1, 3], comp[:, 2, 3] = -c0, -c1, -c2
+            roots = np.linalg.eigvals(comp)                        # (n, 4), in units of R + a
+            real = np.abs(roots.imag) <= 1e-6
+            s = roots.real.copy()
+            for _ in range(3):                                     # Newton on s**4 + c2 s**2 + c1 s + c0
+                f = ((s * s + c2[:, None]) * s + c1[:, None]) * s + c0[:, None]
+                fp = (4.0 * s * s + 2.0 * c2[:, None]) * s + c1[:, None]
+                step = np.divide(f, fp, out=np.zeros_like(f), where=np.abs(fp) > 1e-300)
+                s = s - step
+            t = t0[idx, None] + s * scale
+            p = o[idx, None, :] + t[..., None] * d[idx, None, :]
+            res = self.residual(p.reshape(-1, 3)).reshape(t.shape)
+            ok = real & (np.abs(res) <= 1e-7 * a * scale) & (t > eps_arr[idx, None])
+            ok &= self.in_section(p.reshape(-1, 3)).reshape(t.shape)
+            t = np.where(ok, t, np.inf).min(axis=1)
+            best_t[idx] = t
+        hit = np.isfinite(best_t)
+        normals_geom = np.zeros((count, 3))
+        normals_geom[:, 2] = 1.0
+        if np.any(hit):
+            normals_geom[hit] = self.normal_at(o[hit] + best_t[hit, None] * d[hit])
+        facing = np.sum(d * normals_geom, axis=1, keepdims=True) > 0.0
+        normals = np.where(facing, -normals_geom, normals_geom)
+        t_out = np.where(hit, best_t / np.where(length > 0.0, length, 1.0), np.inf)
+        return t_out, normals, hit, normals_geom
 
 
 class ExtrudedSplineGeometry(FinitePlaneGeometry):

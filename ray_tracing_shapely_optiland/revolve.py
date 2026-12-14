@@ -664,11 +664,14 @@ def _check_rims_meet(boundary: List[Any], tol: float = WATERTIGHT_TOL) -> None:
     theta = np.linspace(0.0, 2.0 * np.pi, RIM_SAMPLES, endpoint=False)
     rims = []
     for comp in boundary:
-        circles = _rim_circles(comp)
-        if not circles:
-            continue
-        local = np.concatenate([np.stack([r * np.cos(theta), r * np.sin(theta), np.full_like(theta, z)],
-                                         axis=1) for r, z in circles])
+        if hasattr(comp.geometry, "rim_points"):           # rims not about the frame's z (a torus section)
+            local = comp.geometry.rim_points(theta)
+        else:
+            circles = _rim_circles(comp)
+            if not circles:
+                continue
+            local = np.concatenate([np.stack([r * np.cos(theta), r * np.sin(theta), np.full_like(theta, z)],
+                                             axis=1) for r, z in circles])
         t, rot = _get_transform(comp.cs)
         rims.append((comp, local @ rot.T + t))
     for i, (comp, pts) in enumerate(rims):
@@ -846,6 +849,10 @@ class RevolvedProfileSolid(_RevolvedProfileBase):
         profile: The profile.json dict this solid was built from.
         frame: Its AxisFrame (profile coordinates <-> the solid's local frame).
         volume: The validated optiland Volume.
+        scatter: {label: what was set} for the spans that declare a ``scatter`` (span_scatter,
+            C-BRIDGE-24); ``base_dir`` is where a tabulated BSDF's relative path is found.
+        build_report: Its absorbing faces (spans with mechanism null, as declared) and its
+            scattering ones. A profile whose every span absorbs is refused.
         surface_kinds: {short label: "conic" | "asphere" | "spline" | "disc" | "annulus" | "frustum"}.
     """
 
@@ -858,13 +865,19 @@ class RevolvedProfileSolid(_RevolvedProfileBase):
         reflectances: Optional[Dict[str, Any]] = None,
         *,
         cs: Optional[CoordinateSystem] = None,
+        base_dir: Any = None,
         **tolerances,
     ) -> None:
+        from .span_scatter import apply_span_scatter, build_report, check_transmitting  # noqa: PLC0415
+
         if profile.get("body", "solid") != "solid":
             raise ValueError(f"profile body is {profile.get('body')!r}: build a sheet with "
                              "RevolvedProfileSheet.")
+        check_transmitting(profile, f"RevolvedProfileSolid {name!r}")
         self._build(name, profile, interior_material, material_overrides, reflectances, cs,
                     tolerances)
+        self.scatter = apply_span_scatter(self._faces, profile, interior_material, base_dir=base_dir)
+        self.build_report = build_report(profile, self.scatter)
         self.volume = _validated_volume(name, list(self._faces.values()), interior_material,
                                         self.to_world(interior_point(profile)))
 

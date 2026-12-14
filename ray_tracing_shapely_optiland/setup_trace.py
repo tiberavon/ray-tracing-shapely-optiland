@@ -123,6 +123,25 @@ def exit_rays_3d(trace: SetupTrace3D) -> Tuple[np.ndarray, np.ndarray, np.ndarra
     return _exits(trace.records)
 
 
+def pupil_images_3d(trace: SetupTrace3D, *, centre: Sequence[float], axis: Sequence[float], **kwargs: Any) -> Any:
+    """What an eye's pupil collects of the light that left the parts (`C-EYE-08`): the exit rays
+    (`exit_rays_3d`) measured by `eye_safety.exposure_from_rays.pupil_images`, ``centre`` and ``axis`` in
+    the scene's frame (a, b, c). Chunks of a trace merge by addition (`PupilImages.merge`)."""
+    from ray_tracing_shapely.optical_elements.eye_safety.exposure_from_rays import pupil_images
+
+    p, d, w = _exits(trace.records)
+    return pupil_images(p, d, w, centre=centre, axis=axis, **kwargs)
+
+
+def eye_exposure_3d(trace: SetupTrace3D, *, centre: Sequence[float], axis: Sequence[float],
+                    fields_mrad: Optional[Sequence[float]] = None, **kwargs: Any) -> Any:
+    """The eye's exposure from a 3D trace (`pupil_images_3d`, then `exposure_from_rays.eye_exposure`)."""
+    from ray_tracing_shapely.optical_elements.eye_safety.exposure_from_rays import FIELDS_MRAD, eye_exposure
+
+    return eye_exposure(pupil_images_3d(trace, centre=centre, axis=axis, **kwargs),
+                        fields_mrad=FIELDS_MRAD if fields_mrad is None else fields_mrad)
+
+
 def delivered_3d(trace: SetupTrace3D, centre: Sequence[float], axis_deg: float, width_mm: float, *,
                  shape: str = "disc", where: str = "the receiver", within_deg: Optional[float] = None) -> Delivered:
     """The power that left the parts and crosses a ``shape`` of ``width_mm`` at ``centre`` (scene (a, b)), square
@@ -279,7 +298,7 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
     import vtk  # noqa: PLC0415
 
     from .visualization.renderers import (RevolvedProfileRenderer3D, RevolvedProfileSheetRenderer3D,  # noqa: PLC0415
-                                          ExtrudedPolygonRenderer3D)
+                                          ExtrudedPolygonRenderer3D, SweptProfileRenderer3D)
     from .visualization.snapshot import polyline_actor, show_views  # noqa: PLC0415
 
     renderer = vtk.vtkRenderer()
@@ -292,6 +311,8 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
             RevolvedProfileSheetRenderer3D().render(c, renderer)
         elif kind in ("ExtrudedPolygonSolid", "ExtrudedProfileSheet"):
             ExtrudedPolygonRenderer3D().render(c, renderer)
+        elif kind == "SweptProfileSolid":
+            SweptProfileRenderer3D().render(c, renderer)
         else:
             raise ValueError(f"no renderer for a {kind}")
     actors = renderer.GetActors()
@@ -394,5 +415,5 @@ def _cut(points: np.ndarray, radius: float) -> np.ndarray:
     return np.array(out) if out else np.zeros((0, 3))
 
 
-__all__ = ["SetupTrace3D", "arrivals_3d", "arriving", "crossings_3d", "delivered_3d", "exit_rays_3d", "render_setup_3d",
-           "trace_setup_3d", "tube_arriving", "tube_crossings_3d"]
+__all__ = ["SetupTrace3D", "arrivals_3d", "arriving", "crossings_3d", "delivered_3d", "exit_rays_3d", "eye_exposure_3d",
+           "pupil_images_3d", "render_setup_3d", "trace_setup_3d", "tube_arriving", "tube_crossings_3d"]

@@ -69,7 +69,7 @@ pip install ray-tracing-shapely-optiland
 pip install "ray-tracing-shapely-optiland[notebook]"   # with the inline notebook viewer
 ```
 
-Python 3.11 or newer, `ray_tracing_shapely` 0.4.11 or newer, Optiland 0.6.3 or newer. From a checkout:
+Python 3.11 or newer, `ray_tracing_shapely` 0.6.0 or newer, Optiland 0.6.3 or newer. From a checkout:
 `pip install -e ".[dev]"`.
 
 ## Citing

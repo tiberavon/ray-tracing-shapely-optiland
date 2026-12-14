@@ -885,6 +885,9 @@ class ExtrudedPolygonSolid(CompoundComponent):
       are not all in the profile plane.
 
     Attributes:
+        scatter: {label: what was set} for spans declaring a ``scatter``
+            (span_scatter, C-BRIDGE-24).
+        build_report: Its absorbing faces (mechanism null) and scattering ones.
         profile: The profile.json dict this solid was built from -- kept
             for renderers (ExtrudedPolygonRenderer2D/3D) to read the
             original 2D cross-section from, rather than reconstructing it
@@ -901,6 +904,7 @@ class ExtrudedPolygonSolid(CompoundComponent):
         reflectances: Optional[Dict[str, Any]] = None,
         cs: Optional[CoordinateSystem] = None,
         name_prefix: str = "",
+        base_dir: Any = None,
     ) -> None:
         """Build every span's face via build_faces_from_profile.
 
@@ -924,13 +928,19 @@ class ExtrudedPolygonSolid(CompoundComponent):
                 RevolvedProfileSolid's (``K.KT``), so two solids from one
                 profile can share a scene, and compare_2d_3d names their
                 hits. ``face()`` still takes the bare name.
+            base_dir: Where a span's tabulated BSDF (a relative path) is
+                found: the profile's folder (span_scatter, C-BRIDGE-24).
 
         Raises:
             ValueError: If ``end_caps`` is not None or one of
                 END_CAP_MECHANISMS, or a span's label collides with a cap's
-                name.
+                name, or every span absorbs (mechanism null), or a span's
+                scatter cannot be built.
         """
+        from .span_scatter import apply_span_scatter, build_report, check_transmitting  # noqa: PLC0415
+
         _require_supported_symmetry(profile["symmetry"])
+        check_transmitting(profile, f"ExtrudedPolygonSolid {name!r}")
         self._name = name
         self.profile = profile
         self._faces = build_faces_from_profile(
@@ -939,6 +949,8 @@ class ExtrudedPolygonSolid(CompoundComponent):
             material_overrides=material_overrides,
             reflectances=reflectances,
         )
+        self.scatter = apply_span_scatter(self._faces, profile, interior_material, base_dir=base_dir)
+        self.build_report = build_report(profile, self.scatter)
         self._caps: Dict[str, Any] = {}
         if end_caps is not None:
             clash = set(self._faces) & set(END_CAP_NAMES)

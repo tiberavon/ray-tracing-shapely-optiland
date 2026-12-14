@@ -194,8 +194,12 @@ def test_flat_faces_and_steps_become_discs_and_annuli():
     outline = [(0, -6), (4, -6), (4, -3), (9, -3), (9, 3), (4, 3), (4, 6), (0, 6)]
     stepped = BasePrism.from_vertices(Scene(), outline, n=N)
     profile = _revolve_profile(stepped, {"point": [0, 0], "direction": [1, 0]})
+    with pytest.raises(ValueError, match="every span of the profile has mechanism null"):
+        RevolvedProfileSolid("step", profile, GLASS)         # C-BRIDGE-24: no edge roles, all absorb
+    profile["spans"] = [dict(sp, mechanism="refract") for sp in profile["spans"]]
     solid = RevolvedProfileSolid("step", profile, GLASS)
     assert sorted(solid.surface_kinds.values()) == ["annulus", "disc", "disc", "frustum", "frustum"]
+    assert solid.build_report == {"absorbing": [], "scattering": {}}
 
 
 def test_a_boundary_with_a_gap_fails_volume():
