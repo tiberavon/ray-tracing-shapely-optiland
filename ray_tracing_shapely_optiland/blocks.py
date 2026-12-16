@@ -223,17 +223,45 @@ def _profile(obj: Any, symmetry: Dict[str, Any]) -> Dict[str, Any]:
     return export_sheet_profile(mirrors, **common)
 
 
+def _plain_glass(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Sequence[Any]) -> Dict[str, Any]:
+    """A plain `Glass` with straight edges only (a slab, a sample from `layer_on`) as a prism of its outline, every
+    face of it bare glass: the 2D trace refracts and reflects at each of them."""
+    from ray_tracing_shapely.core.scene import Scene  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.prisms.base_prism import BasePrism  # noqa: PLC0415
+    from .stray_3d import bare_glass  # noqa: PLC0415
+    corners = [(float(p["x"]), float(p["y"])) for p in obj.path]
+    twice_area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(corners, corners[1:] + corners[:1]))
+    prism = BasePrism.from_vertices(Scene(), corners if twice_area > 0.0 else corners[::-1], n=float(obj.refIndex))
+    prism.name = name
+    entry = _part(prism, name, solid, length_mm, axes)
+    entry["profile"] = bare_glass(entry["profile"])
+    return entry
+
+
+def _black_plate(obj: Any, name: str, length_mm: Optional[float], axes: Sequence[Any]) -> Dict[str, Any]:
+    """A `Blocker`, extruded: a plate standing on its line, as deep as the scene, that absorbs what meets it."""
+    from ray_tracing_shapely.core.scene import Scene  # noqa: PLC0415
+    from ray_tracing_shapely.core.scene_objs.mirror.mirror import Mirror  # noqa: PLC0415
+    carrier = Mirror(Scene(), {"p1": dict(obj.p1), "p2": dict(obj.p2)})  # the exporter's flat sheet, on the same line
+    carrier.name = name
+    return {**_part(carrier, name, "extrude", length_mm, axes), "reflectance": 0.0}
+
+
 def _part(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Sequence[Any]) -> Dict[str, Any]:
     """One element's entry for `components_3d`."""
     from ray_tracing_shapely.optical_elements.generators import Extrude, Revolve, generator_of  # noqa: PLC0415
     from ray_tracing_shapely.optical_elements.mirrors.conic import ConicMirror  # noqa: PLC0415
     from ray_tracing_shapely.optical_elements.mirrors.spline import SplineMirror  # noqa: PLC0415
     from ray_tracing_shapely.optical_elements.prisms.base_prism import BasePrism  # noqa: PLC0415
+    if _kind(obj) == "Glass" and not isinstance(obj, BasePrism) and not any(p.get("arc") for p in obj.path):
+        return _plain_glass(obj, name, solid, length_mm, axes)
+    if _kind(obj) == "Blocker" and solid == "extrude":
+        return _black_plate(obj, name, length_mm, axes)
     flat = _kind(obj) == "Mirror"
     glass = isinstance(obj, BasePrism)
     if not (glass or flat or getattr(obj, "mirrors", None) or isinstance(obj, (ConicMirror, SplineMirror))):
         raise BlockTypeError(f"to_3d: {name!r}, a {_kind(obj)}, has no 3D form here: a designed lens, prism or "
-                             "concentrator has one, and a Mirror")
+                             "concentrator has one, a Mirror, a Glass of straight edges; a Blocker only extruded")
     declared = generator_of(obj)
     if isinstance(declared, (Revolve, Extrude)):
         tries = [declared.to_profile()]
@@ -895,7 +923,7 @@ def _register() -> None:
     from ray_tracing_shapely.graph.templates import TEMPLATES  # noqa: PLC0415
     first = LAYOUTS["raytrace_2d"]
     LAYOUTS["raytrace_3d"] = Layout("raytrace_3d", "2D ray tracing, then 3D",
-                                    first.columns + ("3D scene", "3D trace", "3D readings, pictures"))
+                                    first.columns + ("what uses them, 3D scene", "3D trace", "3D readings, pictures"))
     TEMPLATES["trace_3d"] = ("3D trace of a 2D scene", _trace_3d_template)
 
 

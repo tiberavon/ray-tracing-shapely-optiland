@@ -71,6 +71,32 @@ def test_a_detector_turned_round_reads_negative_and_a_one_sided_one_nothing():
         assert _read(_scene(BEAM, one))["power_w"] == 0.0
 
 
+def _glass(corners, arc=False, n=1.5):
+    return {"object": {"type": "Glass", "refIndex": n,
+                       "path": [{"x": x, "y": y, "arc": arc and k == 1} for k, (x, y) in enumerate(corners)]},
+            "name": "slab"}
+
+
+def test_extruded_a_blocker_is_a_black_plate():
+    stop = {"object": {"type": "Blocker", "p1": {"x": 5, "y": -2}, "p2": {"x": 5, "y": 2}}, "name": "stop"}
+    with pytest.warns(BlockWarning, match="no light reached"):
+        assert _read(_scene(BEAM, stop, SCREEN), solid="extrude", length="4 mm")["power_w"] == 0.0
+
+
+def test_extruded_a_plain_glass_of_straight_edges_is_bare_glass():
+    """A slab square across the beam: two faces at normal incidence, each passing 1 - ((n-1)/(n+1))^2 = 0.96."""
+    slab = _glass([(4, -2), (6, -2), (6, 2), (4, 2)])
+    got = _read(_scene(BEAM, slab, SCREEN), rays=4000, solid="extrude", length="4 mm")
+    r = 0.04
+    assert got["power_w"] == pytest.approx((1 - r) ** 2 / (1 - r * r), abs=4 * got["sigma_w"] + 1e-3)
+
+
+def test_a_glass_with_an_arc_has_no_3d_form():
+    with pytest.raises(BlockTypeError, match="'slab', a Glass, has no 3D form"):
+        _call("to_3d", "scene_3d", scene=_scene(BEAM, _glass([(4, -2), (6, -2), (6, 0), (6, 2), (4, 2)], arc=True),
+                                                 SCREEN), solid="extrude", length="4 mm")
+
+
 @pytest.mark.parametrize("half, solid, share", [(0.5, "revolve", 0.25), (0.5, "extrude", 0.5)])
 def test_a_small_detector_takes_the_beam_s_share_of_its_area(half, solid, share):
     """A disc of half the diameter, a quarter; a strip of half the width, a half."""
@@ -154,7 +180,7 @@ def test_the_table_has_the_3d_blocks_to_the_right():
     cell = e.table().cell
     names = LAYOUTS["raytrace_3d"].columns
     assert [names[cell[n][1]] for n in ("setup", "traced", "reading", "solid", "traced_3d", "reading_3d", "view_3d")] == [
-        "scene", "trace", "readings, pictures", "3D scene", "3D trace", "3D readings, pictures", "3D readings, pictures"]
+        "scene", "trace", "readings, pictures", "what uses them, 3D scene", "3D trace", "3D readings, pictures", "3D readings, pictures"]
 
 
 def test_the_graph_compiles_to_a_notebook():
