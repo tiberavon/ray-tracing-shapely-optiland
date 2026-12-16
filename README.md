@@ -52,7 +52,9 @@ traced, and returned.
   (`RevolvedSweepSpec`). An interrupted sweep resumes from its finished chunks with the same result.
 - **Blocks for the graph editor.** Found by the core's graph editor and agents once installed: `to_3d` (a 2D scene
   made solid), `trace_3d`, `reading_3d` (watts), `view_3d`, `far_field`, `light_by_face_3d` (where the light went,
-  face by face), `eye_exposure` and `irradiance_per_watt`. A graph template adds them to a 2D graph.
+  face by face), `eye_exposure` and `irradiance_per_watt`. A graph template adds them to a 2D graph. `to_3d`
+  extrudes or revolves a designed lens, prism or concentrator and a mirror; a plain glass of straight edges
+  becomes a slab whose faces all refract, and an extruded blocker a black plate.
 - **Agent tools.** Read-only tools over a traced 3D scene and the 2D-against-3D comparison, registered in
   `ray_tracing_shapely`'s tool lists; the two comparison flows, registered among the flows started by name.
 
