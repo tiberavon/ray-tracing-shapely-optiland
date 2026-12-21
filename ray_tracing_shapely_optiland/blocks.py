@@ -929,5 +929,7 @@ def _register() -> None:
 
 _register()
 
+from .catalogue import catalogue_index  # noqa: E402  -- registers the catalogue glass's block with these
+
 __all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "eye_exposure", "far_field", "irradiance_per_watt",
-           "light_by_face_3d", "reading_3d", "to_3d", "trace_3d", "view_3d"]
+           "catalogue_index", "light_by_face_3d", "reading_3d", "to_3d", "trace_3d", "view_3d"]

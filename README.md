@@ -54,7 +54,8 @@ traced, and returned.
   made solid), `trace_3d`, `reading_3d` (watts), `view_3d`, `far_field`, `light_by_face_3d` (where the light went,
   face by face), `eye_exposure` and `irradiance_per_watt`. A graph template adds them to a 2D graph. `to_3d`
   extrudes or revolves a designed lens, prism or concentrator and a mirror; a plain glass of straight edges
-  becomes a slab whose faces all refract, and an extruded blocker a black plate.
+  becomes a slab whose faces all refract, and an extruded blocker a black plate. `catalogue_index` gives a named
+  catalogue glass's index at a wavelength, from Optiland's catalogue, for a 2D prism's or glass's index.
 - **Agent tools.** Read-only tools over a traced 3D scene and the 2D-against-3D comparison, registered in
   `ray_tracing_shapely`'s tool lists; the two comparison flows, registered among the flows started by name.
 
@@ -84,6 +85,9 @@ Cite this package and ray-tracing-shapely. `CITATION.cff` has the metadata for b
 - This package: [doi:10.5281/zenodo.24418339](https://doi.org/10.5281/zenodo.24418339) (the concept DOI, which
   resolves to the latest release; each release has its own DOI).
 - ray-tracing-shapely: [doi:10.5281/zenodo.23991020](https://doi.org/10.5281/zenodo.23991020).
+
+`catalogue_index` reads a glass from Optiland's copy of the [refractiveindex.info](https://refractiveindex.info)
+database, which is in the public domain (CC0); its Schott glasses come from Schott's catalogue in Zemax AGF form.
 
 ## Licence
 
