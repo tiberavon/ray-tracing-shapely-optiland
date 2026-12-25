@@ -116,10 +116,58 @@ def optics_2d(profiles: Sequence[Mapping[str, Any]]) -> Callable[[Scene], Dict[s
     return build
 
 
+#: How close two faces' points must be, in mm, for the faces to be one cemented face.
+CEMENT_TOL_MM = 1e-6
+
+
+def _span_points(profile: Mapping[str, Any], span: Mapping[str, Any]) -> List[Tuple[float, float]]:
+    # the last span's end index can be one past the list (the outline closing): its own points stop at the end
+    return [(float(x), float(y)) for x, y in profile["points"][span["index_start"]:span["index_end"] + 1]]
+
+
+def _same_points(pa: Sequence[Tuple[float, float]], pb: Sequence[Tuple[float, float]], tol: float) -> bool:
+    """Every point of each within ``tol`` of a point of the other (the two runs' order and a repeated corner point
+    do not matter)."""
+    def near(p: Tuple[float, float], q: Sequence[Tuple[float, float]]) -> bool:
+        return any(abs(p[0] - u) <= tol and abs(p[1] - v) <= tol for u, v in q)
+    return bool(pa) and bool(pb) and all(near(p, pb) for p in pa) and all(near(q, pa) for q in pb)
+
+
+def cemented_faces(profiles: Sequence[Mapping[str, Any]], tol: float = CEMENT_TOL_MM) -> Dict[str, Dict[str, str]]:
+    """The faces two solids share: ``{solid: {face label: the other solid}}``.
+
+    Two refracting spans of two solids are one face when their points coincide (in either order) within ``tol``
+    (a cemented doublet's inner face, as the 2D scene lays it out: the same radius, one glass's back vertex the
+    other's front). A profile's points are in its 2D scene's coordinates, so two solids from one
+    scene compare as they stand. A face shared only in part is not cemented here.
+    """
+    solids = [p for p in profiles if "n" in p and p["profile"].get("body", "solid") == "solid"]
+    out: Dict[str, Dict[str, str]] = {}
+    for i, a in enumerate(solids):
+        for b in solids[i + 1:]:
+            for sa in a["profile"]["spans"]:
+                if sa.get("mechanism") != "refract":
+                    continue
+                pa = _span_points(a["profile"], sa)
+                for sb in b["profile"]["spans"]:
+                    if sb.get("mechanism") != "refract":
+                        continue
+                    if not _same_points(pa, _span_points(b["profile"], sb), tol):
+                        continue
+                    out.setdefault(a["name"], {})[sa["short_label"]] = b["name"]
+                    out.setdefault(b["name"], {})[sb["short_label"]] = a["name"]
+    return out
+
+
 def components_3d(profiles: Sequence[Mapping[str, Any]]) -> List[Any]:
     """Each profile's 3D component: a solid in a glass of its index, a sheet of its reflectance (an extruded
     sheet's ends closed by mirrors of the entry's ``end_mirrors`` reflectance, an extruded solid's by its
-    ``end_caps``, ``"refract"`` or ``"absorb"``, if it gives one)."""
+    ``end_caps``, ``"refract"`` or ``"absorb"``, if it gives one).
+
+    A face two revolved solids share (`cemented_faces`) has the other solid's glass outside it, on both, so a ray
+    crossing it refracts once, from one glass into the other, as the 2D scene merges the two faces. Without it each
+    solid has air outside every face, the ray leaves the first glass into air and is then inside the second as
+    if in air: a cemented doublet then delivered 0.64 of its light where it should 0.90."""
     from optiland.materials.ideal import IdealMaterial  # noqa: PLC0415
     from optiland.nonsequential import NSQMaterial  # noqa: PLC0415
 
@@ -127,6 +175,8 @@ def components_3d(profiles: Sequence[Mapping[str, Any]]) -> List[Any]:
     from .scene_bridge import ExtrudedPolygonSolid, ExtrudedProfileSheet  # noqa: PLC0415
 
     out = []
+    glasses = {p["name"]: NSQMaterial(IdealMaterial(n=float(p["n"]))) for p in profiles if "n" in p}
+    cemented = cemented_faces([p for p in profiles if p["profile"].get("symmetry", {}).get("kind") == "revolve"])
     for p in profiles:
         built = check_profile(p["profile"], p["name"], p)
         if built == "sheet" and p["profile"]["symmetry"]["kind"] == "extrude":
@@ -137,12 +187,13 @@ def components_3d(profiles: Sequence[Mapping[str, Any]]) -> List[Any]:
             out.append(RevolvedProfileSheet(p["name"], p["profile"], float(p["reflectance"]),
                                             cs=scene_placement(p["profile"])))
             continue
-        glass = NSQMaterial(IdealMaterial(n=float(p["n"])))
+        glass = glasses[p["name"]]
         coated = {sp["short_label"]: float(p["reflectance"]) for sp in p["profile"]["spans"]
                   if sp.get("mechanism") == "reflect" and "reflectance" in p}
         if built == "revolve":
-            out.append(RevolvedProfileSolid(p["name"], p["profile"], glass, cs=scene_placement(p["profile"]),
-                                            reflectances=coated or None))
+            shared = {label: glasses[other] for label, other in cemented.get(p["name"], {}).items()}
+            out.append(RevolvedProfileSolid(p["name"], p["profile"], glass, material_overrides=shared or None,
+                                            cs=scene_placement(p["profile"]), reflectances=coated or None))
         else:
             out.append(ExtrudedPolygonSolid(p["name"], p["profile"], glass, end_caps=p.get("end_caps"),
                                             reflectances=coated or None))
@@ -279,5 +330,5 @@ def slice_3d_job(inputs: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
     return {"records_3d": [[r.to_dict() for r in rr] for rr in recs]}
 
 
-__all__ = ["SOLID_KINDS", "check_profile", "components_3d", "optics_2d", "read_profile", "trace_2d_job",
-           "slice_2d_job", "slice_3d_job", "slice_of", "trace_3d_job"]
+__all__ = ["CEMENT_TOL_MM", "SOLID_KINDS", "cemented_faces", "check_profile", "components_3d", "optics_2d",
+           "read_profile", "slice_2d_job", "slice_3d_job", "slice_of", "trace_2d_job", "trace_3d_job"]

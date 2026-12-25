@@ -60,9 +60,9 @@ except ImportError:  # core 0.3.1 and earlier: the circle mirror was named ArcMi
 from ray_tracing_shapely.optical_elements.prisms.profile_export import export_sheet_profile  # noqa: E402
 
 #: The revolve axis in the 2D scene: through VERTEX, along U (tilted 10 deg). Well away
-#: from the world origin: near it, Optiland's self-intersection threshold is smaller
-#: than the rounding a ray carries there, and a conic mirror re-hits itself at the
-#: point it just reflected from (KW-OPTILAND-05, witnessed below).
+#: from the world origin: near it, Optiland 0.7.0's self-intersection threshold was
+#: smaller than the rounding a ray carries there, and a conic mirror re-hit itself at
+#: the point it just reflected from (KW-OPTILAND-05, solved in 0.7.1; regression tests below).
 VERTEX = (120.0, 45.0)
 U = (math.cos(math.radians(10.0)), math.sin(math.radians(10.0)))
 LEFT = (-U[1], U[0])
@@ -138,18 +138,11 @@ def _detectors(scene, placement_axis_point, along):
                            IrradianceDetectorConfig(width=4000, height=4000, num_pixels_x=2, num_pixels_y=2))
 
 
-# KW-OPTILAND-05 is a defect of the dtype-aware self-intersection threshold,
-# 25 ulps of the hit point's own coordinates (optiland.nonsequential._tol). An
-# Optiland without it (releases up to 0.6.3, a fixed 1e-9 guard) does not have
-# the defect, so its witnesses have nothing to find there.
-try:
-    import optiland.nonsequential._tol  # noqa: F401
-    _ULP_THRESHOLD = True
-except ImportError:
-    _ULP_THRESHOLD = False
-needs_ulp_threshold = pytest.mark.skipif(
-    not _ULP_THRESHOLD, reason="this Optiland has no ulp-based self-intersection threshold, "
-    "so not the defect this test witnesses")
+# KW-OPTILAND-05 (solved): Optiland 0.7.0's self-intersection threshold, 25 ulps
+# of the hit point's own coordinates, let a ray re-hit a surface at the point it
+# just left. Upstream fixed it (optiland#1411, in 0.7.1, the bridge's least
+# version): the threshold also scales with the ray's last segment. The two tests
+# below the 3D checks are its regression tests, the cases that found it.
 
 HEIGHTS = (-13.0, -7.5, -1.0, 2.5, 9.0, 14.0)
 CONE_HEIGHTS = (-11.0, -7.0, -4.0, 5.0, 8.5, 11.5)
@@ -294,14 +287,12 @@ def test_what_a_sheet_refuses():
         RevolvedProfileSheet("X", tilted, 1.0)
 
 
-@needs_ulp_threshold
-def test_witness_optilands_conic_mirror_re_hits_itself_near_the_world_origin():
+def test_optilands_conic_mirror_does_not_re_hit_itself_near_the_world_origin():
     """KW-OPTILAND-05, on Optiland alone. A hyperboloid mirror with its vertex at
     the world origin: rays arriving from 50 mm away carry ~1e-14 of rounding,
-    but the threshold for a new hit is 25 ulps of the hit point's own
-    coordinates, ~5.6e-15 there. Many near-axis rays meet the mirror twice at
-    the same point and pass through it. When this stops failing to find any,
-    upstream has fixed it: close KW-OPTILAND-05."""
+    more than 25 ulps of the hit point's own coordinates there. On 0.7.0 many
+    near-axis rays met the mirror twice at the same point and passed through
+    it; none does."""
     scene = NSQScene()
     scene.add_source("S", CoordinateSystem(x=0.5, z=-50.0), CollimatedSourceConfig(
         Spectrum.monochromatic(0.55), total_flux=1.0, aperture_radius=1e-6))
@@ -315,17 +306,16 @@ def test_witness_optilands_conic_mirror_re_hits_itself_near_the_world_origin():
         ev = scene.trace(num_rays=1000, seed=1, max_depth=10, backend=NumpyBackend(seed=1),
                          record_paths=True).ray_paths["events"]
     _, hits = np.unique(ev["ray_id"][ev["component_name"] == "M"], return_counts=True)
-    assert (hits > 1).sum() > 100
+    assert (hits > 1).sum() == 0
 
 
-@needs_ulp_threshold
-def test_witness_a_long_path_lets_a_ray_re_hit_optilands_frustum_far_from_the_origin():
+def test_a_long_path_does_not_let_a_ray_re_hit_optilands_frustum_far_from_the_origin():
     """KW-OPTILAND-05's second form, on Optiland alone: a cone mirror (a
     CylindricalFrustumGeometry) 300 mm from the origin, lit by a beam 88 deg off
     its axis that starts ~570 mm upstream. Each hit point carries rounding from
-    that long path, more than 25 ulps of its own coordinates, and many rays meet
-    the wall again at the point they just left: their two reflections cancel and
-    they pass through. When this stops finding any, upstream has fixed it."""
+    that long path, more than 25 ulps of its own coordinates. On 0.7.0 many rays
+    met the wall again at the point they just left, their two reflections
+    cancelling, and passed through; none does."""
     from optiland.nonsequential.components.geometry.analytic.frustum import CylindricalFrustumGeometry
 
     axis = CoordinateSystem(x=300.0, y=0.0, z=50.0, ry=math.pi / 2)       # the cone's axis along world x
@@ -352,7 +342,7 @@ def test_witness_a_long_path_lets_a_ray_re_hit_optilands_frustum_far_from_the_or
     same = (ev["component_name"][1:] == "cone") & (ev["component_name"][:-1] == "cone") \
         & (ev["ray_id"][1:] == ev["ray_id"][:-1])
     gap = np.sqrt(np.diff(ev["x"]) ** 2 + np.diff(ev["y"]) ** 2 + np.diff(ev["z"]) ** 2)
-    assert (same & (gap < 1e-6)).sum() > 100
+    assert (same & (gap < 1e-6)).sum() == 0
 
 
 # --- drawing --------------------------------------------------------------------------------

@@ -207,14 +207,13 @@ def test_a_fold_is_a_plate_and_the_lens_after_it_is_round():
 
 LENS_ENTRY = {"recipe": "SingletLens", "name": "lens", "args": {"radius_front": 50.0, "radius_back": -50.0, "thickness": 6.0,
                                                                "semi_diameter": 10.0, "position": [20.0, 3.0]}}
-BLOCKER = {"object": {"type": "Blocker", "p1": {"x": 5, "y": -1}, "p2": {"x": 5, "y": 1}}, "name": "stop"}
+BLOCKER = {"object": {"type": "Blocker", "p1": {"x": 5, "y": 1}, "p2": {"x": 5, "y": 3}}, "name": "stop"}   # no twin below
 MIRROR = {"object": {"type": "Mirror", "p1": {"x": 5, "y": 2}, "p2": {"x": 8, "y": 2}}, "name": "side"}
 
 
 @pytest.mark.parametrize("entries, inputs, says", [
-    ([BEAM, LENS_ENTRY], {"solid": "revolve"}, "'lens' cannot be revolved about axis"),
     ([BEAM, MIRROR], {"solid": "revolve"}, "'side' cannot be revolved about axis"),
-    ([BEAM, BLOCKER], {"solid": "revolve"}, "'stop', a Blocker, has no 3D form"),
+    ([BEAM, BLOCKER], {"solid": "revolve"}, "'stop' cannot be revolved about axis"),
     ([SCREEN], {"solid": "revolve"}, "the scene has no light"),
     ([BEAM], {"solid": "extrude"}, "extrude needs a length"),
     ([BEAM], {"solid": "revolve", "length": "1 mm"}, "a length is for extrude"),
@@ -225,12 +224,18 @@ def test_what_has_no_solid_is_refused(entries, inputs, says):
         _call("to_3d", "scene_3d", scene=_scene(*entries), **inputs)
 
 
+def test_a_lens_off_the_axis_turns_about_its_own_line():
+    s3 = _call("to_3d", "scene_3d", scene=_scene(BEAM, LENS_ENTRY), solid="revolve")
+    lens = next(p for p in s3.parts if p["name"] == "lens")
+    assert lens["profile"]["symmetry"]["axis"]["point"][1] == pytest.approx(3.0)
+
+
 def test_revolved_about_what_and_a_detector_that_is_not_there():
     with pytest.raises(BlockTypeError, match="has no axis"):
         _call("to_3d", "scene_3d", scene=_scene(BEAM, axis=False), solid="revolve")
     s3 = _call("to_3d", "scene_3d", scene=_scene(BEAM, SCREEN), solid="revolve")
     t3 = _call("trace_3d", "trace_3d", scene_3d=s3, rays=10)
-    for block, output in (("reading_3d", "reading"), ("view_3d", "picture")):
+    for block, output in (("reading_3d", "reading"), ("view_3d", "picture"), ("spot_3d", "spot")):
         with pytest.raises(BlockTypeError, match="no detector named 'x'; detectors: screen"):
             _call(block, output, trace_3d=t3, detector="x")
     with pytest.raises(BlockTypeError, match="rays is from 1"):
@@ -523,3 +528,19 @@ def test_a_revolved_flat_lamp_is_a_disc_or_a_square_of_its_width():
         assert (np.hypot(starts[:, 1], starts[:, 2]) > 1.5 + 1e-9).any() == corner        # a square's corners
     with pytest.raises(BlockTypeError, match="flat_lights is for revolve"):
         _call("to_3d", "scene_3d", scene=_scene(lamp, SCREEN), solid="extrude", length="3 mm", flat_lights="square")
+
+
+def test_a_beam_with_a_depth_is_an_ellipse_in_3d():
+    import numpy as np
+    from ray_tracing_shapely_optiland import blocks as b3
+    s3 = _call("to_3d", "scene_3d", scene=_scene({**BEAM, "depth_3d": 6.0}, SCREEN), solid="revolve")
+    starts, dirs, watts = b3._rays_of(s3.lights[0], 4000, 1.0, s3, np.random.default_rng(1))
+    across, out = starts[:, 1], starts[:, 2]                 # the scene's frame: b in the plane, c out of it
+    assert np.abs(across).max() <= 1.0 and 0.98 < np.abs(across).max()
+    assert np.abs(out).max() <= 3.0 and 2.9 < np.abs(out).max()
+    assert ((across / 1.0) ** 2 + (out / 3.0) ** 2).max() <= 1.0 + 1e-12   # inside the ellipse
+    assert np.std(out) / np.std(across) == pytest.approx(3.0, rel=0.05)
+    square = _call("to_3d", "scene_3d", scene=_scene({**BEAM, "depth_3d": 6.0}, SCREEN), solid="revolve",
+                   flat_lights="square")
+    starts, _, _ = b3._rays_of(square.lights[0], 4000, 1.0, square, np.random.default_rng(1))
+    assert 2.95 < np.abs(starts[:, 2]).max() <= 3.0 and np.abs(starts[:, 1]).max() <= 1.0

@@ -336,6 +336,22 @@ class CutConicGeometry(ConicGeometry):
             kept = kept & ((px**2 + py**2) >= self.inner_radius**2)
         return valid & kept, px, py
 
+    def ray_intersect(self, origins, directions, eps=None):
+        """ConicGeometry's intersection, the self-hit threshold raised to `SPLINE_SELF_HIT` of the origin's scale.
+
+        A ray reflected by a long-radius conic near its vertex (a telescope's holed primary) can find the root of
+        the face it has just left a few ulps ahead of it, past Optiland's own threshold; it would then cross the
+        mirror unreflected.
+        """
+        def host(x):
+            return x.detach().cpu().numpy() if _is_tensor(x) else np.asarray(x, dtype=float)
+
+        o = host(origins)
+        count = o.shape[0]
+        eps_arr = np.broadcast_to(host(1e-9 if eps is None else eps).astype(float), (count,)).copy()
+        eps_arr = np.maximum(eps_arr, SPLINE_SELF_HIT * np.maximum(1.0, np.abs(o).max(axis=1) if count else 1.0))
+        return super().ray_intersect(origins, directions, _like(eps_arr, origins))
+
 
 #: Sub-intervals per spline segment on which a root is bracketed (see
 #: SplineRevolutionGeometry.ray_intersect).

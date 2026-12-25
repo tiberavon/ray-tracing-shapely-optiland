@@ -32,15 +32,15 @@ section does not decide it, `generators`).
 
 | | revolve | extrude, by ``length`` |
 |---|---|---|
-| an element | turned about the scene's axis it is symmetric about | swept out of the plane; a glass's ends are polished faces, a mirror's are open |
+| an element | turned about the scene's axis it is symmetric about; a designed glass moved off it (decentred, tilted), about its own line | swept out of the plane; a glass's ends are polished faces, a mirror's are open |
 | one flat mirror, across the axis (`fold`) | a plate as deep as it is long | swept |
-| a beam | a disc of its width | a rectangle, its width by ``length`` |
+| a blocker | the black surface its line sweeps (across the axis, a ring: a stop's two blockers, mirror images, are one) | a black plate as deep as the scene |
+| a beam | a disc of its width; with a ``depth_3d``, an ellipse of its width by its depth | a rectangle, its width by ``length`` |
 | a detector | a disc of its width | a rectangle, its width by ``length`` |
 | a point, an angle source, a ray | a point that shines all round, a cone, a ray | the same |
 
-An element that declares its own generator keeps it. What has no solid (a
-blocker, a beam splitter, a graded glass, a loose primitive glass) is refused by
-name.
+An element that declares its own generator keeps it. What has no solid (a beam
+splitter, a graded glass, a loose primitive glass) is refused by name.
 
 **Light.** The scene's lights share the ``power``, in watts, by their brightness, a lamp's times its size. Lamps
 that have a power of their own (`FlatLamp`, `RoundLamp`) share by it, and their sum is the ``power``.
@@ -175,6 +175,21 @@ def _revolved(axis: Any) -> Dict[str, Any]:
     return {"kind": "revolve", "axis": {"point": list(axis.point), "direction": list(axis.direction)}}
 
 
+def _own_line(obj: Any) -> Any:
+    """The element's own line (its declared symmetry's), placed where it is, or None."""
+    from ray_tracing_shapely.optical_elements.symmetry import SymmetryError, own_line  # noqa: PLC0415
+    try:
+        return own_line(obj)
+    except SymmetryError:
+        return None
+
+
+def _same_line(a: Any, b: Any) -> bool:
+    (px, py), (ux, uy) = a.point, a.direction
+    (qx, qy), (vx, vy) = b.point, b.direction
+    return abs(ux * vy - uy * vx) <= 1e-12 and abs(vx * (py - qy) - vy * (px - qx)) <= _SYMMETRY_TOL
+
+
 def _extruded(length: float) -> Dict[str, Any]:
     from ray_tracing_shapely.optical_elements.generators import Extrude  # noqa: PLC0415
     return Extrude(length).to_profile()
@@ -238,13 +253,75 @@ def _plain_glass(obj: Any, name: str, solid: str, length_mm: Optional[float], ax
     return entry
 
 
-def _black_plate(obj: Any, name: str, length_mm: Optional[float], axes: Sequence[Any]) -> Dict[str, Any]:
-    """A `Blocker`, extruded: a plate standing on its line, as deep as the scene, that absorbs what meets it."""
+def _black_plate(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Sequence[Any],
+                 twin: Any = None) -> Dict[str, Any]:
+    """A `Blocker` made solid, absorbing what meets it: extruded, a plate standing on its line, as deep as the scene;
+    revolved with its mirror image across the axis (``twin``, a stop's other blocker), the surface the two sweep (a
+    stop: a ring)."""
+    import types  # noqa: PLC0415
     from ray_tracing_shapely.core.scene import Scene  # noqa: PLC0415
     from ray_tracing_shapely.core.scene_objs.mirror.mirror import Mirror  # noqa: PLC0415
-    carrier = Mirror(Scene(), {"p1": dict(obj.p1), "p2": dict(obj.p2)})  # the exporter's flat sheet, on the same line
-    carrier.name = name
-    return {**_part(carrier, name, "extrude", length_mm, axes), "reflectance": 0.0}
+    carriers = []
+    for k, o in enumerate([obj] if twin is None else [obj, twin]):
+        carrier = Mirror(Scene(), {"p1": dict(o.p1), "p2": dict(o.p2)})  # the exporter's flat sheet, on its line
+        carrier.name = name if k == 0 else (getattr(o, "name", None) or f"{name}_twin")
+        carriers.append(carrier)
+    held = carriers[0] if twin is None else types.SimpleNamespace(name=name, mirrors=carriers)
+    return {**_part(held, name, solid, length_mm, axes), "reflectance": 0.0}
+
+
+def _mirror_twin(obj: Any, others: Sequence[Any], axes: Sequence[Any]) -> Any:
+    """The `Blocker` of ``others`` that is `obj`'s mirror image across an axis, or None: revolved, the two are one
+    ring."""
+    def pts(o: Any) -> List[np.ndarray]:
+        return [np.array([float(o.p1["x"]), float(o.p1["y"])]), np.array([float(o.p2["x"]), float(o.p2["y"])])]
+
+    def image(q: np.ndarray, a: Any) -> np.ndarray:
+        p, u = np.asarray(a.point, float), np.asarray(a.direction, float)
+        foot = p + float(np.dot(q - p, u)) * u
+        return 2.0 * foot - q
+    mine = pts(obj)
+    for a in axes:
+        seen = [image(q, a) for q in mine]
+        for o in others:
+            theirs = pts(o)
+            if any(all(np.linalg.norm(s - t) <= _SYMMETRY_TOL for s, t in zip(seen, order))
+                   for order in (theirs, theirs[::-1])):
+                return o
+    return None
+
+
+class _HoledMirror:
+    """A conic mirror's two halves about its axis (a mirror with a hole, as a lens section draws it), revolved as one
+    sheet: the sheet export takes them together, and keeps the half left of the axis."""
+
+    def __init__(self, upper: Any, lower: Any, name: str) -> None:
+        self.mirrors, self.name = [upper, lower], name
+
+
+def _halves(optics: Sequence[Any]) -> Dict[int, Any]:
+    """Each `ConicMirror` whose mirror image across its own axis is another of ``optics`` (the same vertex, axis,
+    radius and conic, the extent turned over): the pair as one `_HoledMirror` under the first's id, None under the
+    second's."""
+    from ray_tracing_shapely.optical_elements.mirrors.conic import ConicMirror  # noqa: PLC0415
+    cm = [o for o in optics if isinstance(o, ConicMirror)]
+    out: Dict[int, Any] = {}
+    for i, a in enumerate(cm):
+        if id(a) in out:
+            continue
+        for b in cm[i + 1:]:
+            if id(b) in out:
+                continue
+            same = (np.allclose(a.vertex, b.vertex, atol=_SYMMETRY_TOL) and np.allclose(a.axis, b.axis, atol=1e-12)
+                    and a.radius == b.radius and a.conic == b.conic
+                    and abs(a.extent[0] + b.extent[1]) <= _SYMMETRY_TOL
+                    and abs(a.extent[1] + b.extent[0]) <= _SYMMETRY_TOL and a.extent[0] * a.extent[1] >= 0.0)
+            if same:
+                na, nb = getattr(a, "name", None) or "", getattr(b, "name", None) or ""
+                stem = na.rsplit("_", 1)[0] if na.rsplit("_", 1)[0] == nb.rsplit("_", 1)[0] and "_" in na else None
+                out[id(a)], out[id(b)] = _HoledMirror(a, b, stem or f"{na}+{nb}"), None
+                break
+    return out
 
 
 def _part(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Sequence[Any]) -> Dict[str, Any]:
@@ -255,13 +332,13 @@ def _part(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Seq
     from ray_tracing_shapely.optical_elements.prisms.base_prism import BasePrism  # noqa: PLC0415
     if _kind(obj) == "Glass" and not isinstance(obj, BasePrism) and not any(p.get("arc") for p in obj.path):
         return _plain_glass(obj, name, solid, length_mm, axes)
-    if _kind(obj) == "Blocker" and solid == "extrude":
-        return _black_plate(obj, name, length_mm, axes)
+    if _kind(obj) == "Blocker":
+        return _black_plate(obj, name, solid, length_mm, axes)
     flat = _kind(obj) == "Mirror"
     glass = isinstance(obj, BasePrism)
     if not (glass or flat or getattr(obj, "mirrors", None) or isinstance(obj, (ConicMirror, SplineMirror))):
         raise BlockTypeError(f"to_3d: {name!r}, a {_kind(obj)}, has no 3D form here: a designed lens, prism or "
-                             "concentrator has one, a Mirror, a Glass of straight edges; a Blocker only extruded")
+                             "concentrator has one, a Mirror, a Blocker, a Glass of straight edges")
     declared = generator_of(obj)
     if isinstance(declared, (Revolve, Extrude)):
         tries = [declared.to_profile()]
@@ -269,6 +346,9 @@ def _part(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Seq
         tries = [_extruded(length_mm)]
     else:
         tries = [_revolved(a) for a in axes]
+        own = _own_line(obj)
+        if glass and own is not None and not any(_same_line(own, a) for a in axes):
+            tries.append(_revolved(own))                  # round about its own line, off the scene's axis
         if flat and _crosses(obj, axes):                  # a fold: not a figure of revolution, but a plate
             a, b = _ends(obj)
             tries.append(_extruded(float(np.linalg.norm(b - a))))
@@ -344,14 +424,31 @@ def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional
     for o in scene.objs:
         if getattr(o, "absorbs", False) and not getattr(o, "name", None):
             raise BlockTypeError(f"to_3d: a {_kind(o)} that absorbs has no name: give it one")
+    optics = [o for o in _optics(scene) if not hasattr(o, "get_hit_records")]
+    twins: Dict[int, Any] = {}                            # a stop's two blockers, revolved: one ring, made once
+    if solid == "revolve":
+        blockers = [o for o in optics if _kind(o) == "Blocker"]
+        for i, obj in enumerate(blockers):
+            if id(obj) not in twins:
+                twin = _mirror_twin(obj, [o for o in blockers[i + 1:] if id(o) not in twins], axes)
+                if twin is not None:
+                    twins[id(obj)], twins[id(twin)] = twin, None
+    halves = _halves(optics) if solid == "revolve" else {}  # a holed mirror's two halves, revolved: one sheet
     parts, names = [], set()
-    for k, obj in enumerate(o for o in _optics(scene) if not hasattr(o, "get_hit_records")):
+    for k, obj in enumerate(optics):
+        if (id(obj) in twins and twins[id(obj)] is None) or (id(obj) in halves and halves[id(obj)] is None):
+            continue
+        if id(obj) in halves:
+            obj = halves[id(obj)]
         name = getattr(obj, "name", None) or f"{_kind(obj)}_{k + 1}"
         while name in names:
             name += "_"
         names.add(name)
         if not getattr(obj, "name", None):
             obj.name = name                               # a sheet's spans are named after their mirrors
+        if id(obj) in twins:
+            parts.append(_black_plate(obj, name, solid, length_mm, axes, twins[id(obj)]))
+            continue
         parts.append(_part(obj, name, solid, length_mm, axes))
     return Scene3D(scene, solid, length_mm, float(power_w), parts, detectors, lights, flat_lights)
 
@@ -408,13 +505,14 @@ def _rays_of(light: Any, n: int, power: float, s3: Scene3D, rng: np.random.Gener
     if kind in ("Beam", "FlatLamp"):
         a, b = _ends(light)
         along, width = (b - a) / np.linalg.norm(b - a), float(np.linalg.norm(b - a))
+        depth = _depth(light, width)
         if s3.solid == "extrude":
             u, c = (rng.random(n) - 0.5) * width, (rng.random(n) - 0.5) * s3.length_mm
-        elif s3.flat_lights == "square":                     # a square of side its width, square to the plane
-            u, c = (rng.random(n) - 0.5) * width, (rng.random(n) - 0.5) * width
-        else:
-            r, phi = 0.5 * width * np.sqrt(rng.random(n)), 2.0 * math.pi * rng.random(n)
-            u, c = r * np.cos(phi), r * np.sin(phi)
+        elif s3.flat_lights == "square":                     # a rectangle, its width by its depth, square to the plane
+            u, c = (rng.random(n) - 0.5) * width, (rng.random(n) - 0.5) * depth
+        else:                                                # an ellipse, uniform over its area
+            r, phi = np.sqrt(rng.random(n)), 2.0 * math.pi * rng.random(n)
+            u, c = 0.5 * width * r * np.cos(phi), 0.5 * depth * r * np.sin(phi)
         starts = _lift(0.5 * (a + b)) + u[:, None] * _lift(along) + c[:, None] * _OUT
         way = np.array([along[1], -along[0], 0.0])          # a beam shines to the right of p1 -> p2
         dirs = _cone(rng, n, way, math.radians(0.5 * float(light.emisAngle)))
@@ -457,6 +555,12 @@ def _rays_of(light: Any, n: int, power: float, s3: Scene3D, rng: np.random.Gener
             half, way = math.asin(radius / far), middle - start
     share = 0.5 * (1.0 - math.cos(half))
     return np.tile(start, (n, 1)), _cone(rng, n, way, half), np.full(n, power * share / n)
+
+
+def _depth(light: Any, width: float) -> float:
+    """A flat light's width out of the scene's plane: its ``depth_3d`` (`scene_file.FLAT_LIGHTS`), else its width."""
+    depth = getattr(light, "depth_3d", None)
+    return width if depth is None else float(depth)
 
 
 def _share_of(light: Any) -> float:
@@ -503,6 +607,35 @@ def _segments(trace: Any) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarra
     if not starts:
         return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0), np.zeros(0, int)
     return np.array(starts), np.array(steps), np.array(watts), np.array(owner, int)
+
+
+def _stray_segments(trace: Any, mirrors: set, facing: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """For each of `_segments`' stretches, in its order: whether its ray had already gone astray before it, by
+    a reflection at a face that is not one of ``mirrors`` (the part names whose reflection is the design; read
+    from the light running back along ``facing``) or by meeting such a face a second time; and whether it had
+    met one of the mirrors."""
+    from .events import DETECTOR, ESCAPED  # noqa: PLC0415
+    order, out, met = [0, 2, 1], [], []
+    for r in trace.records:
+        p = r.points[:, order]
+        left = r.end in (ESCAPED, DETECTOR)
+        last = len(p) - 1
+        stray, seen, prev, reflected = False, set(), None, False
+        for j in range(1, len(p)):
+            step = r.directions[-1][order] if left and j == last else p[j] - p[j - 1]
+            along = float(step @ facing)
+            if j >= 2 and j - 2 < len(r.faces) and not stray:
+                face = r.faces[j - 2]
+                reflected = reflected or bool(face and face.split(".", 1)[0] in mirrors)
+                if face and face.split(".", 1)[0] not in mirrors:
+                    turned = prev is not None and abs(along) > 1e-12 and abs(prev) > 1e-12 and (along > 0) != (prev > 0)
+                    stray = turned or face in seen
+                    seen.add(face)
+            out.append(stray)
+            met.append(reflected)
+            if abs(along) > 1e-12:
+                prev = along
+    return np.array(out, bool), np.array(met, bool)
 
 
 def _crossings(s3: Scene3D, det: Any, starts: np.ndarray, steps: np.ndarray, owner: np.ndarray
@@ -657,6 +790,78 @@ def reading_3d(trace_3d: Trace3D, detector: str) -> Dict[str, Any]:
     return Delivered(total, sigma, trace_3d.scene_3d.power_w, crossed, n, detector).as_dict()
 
 
+@block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"), "detector": (TEXT, "the detector's name")},
+       outputs={"spot": JSON})
+def spot_3d(trace_3d: Trace3D, detector: str) -> Dict[str, Any]:
+    """Where the direct light that crosses one detector meets it: its centroid and RMS radius.
+
+    In mm, weighted by power, of the light crossing from the detector's front; and how much came as ghosts.
+
+    ``centroid_mm`` is ``[along, out]``: along the detector from its middle towards its p2, and out of the scene's
+    plane. A ray that met a face twice, or ran back against the detector's facing anywhere on its way (light
+    reflected on its way, a ghost), is not in the spot: its power is ``ghost_watts``, and ``rms_all_mm`` is the RMS
+    radius with it. In a scene with mirrors a mirror's reflection is the design: the light crossing the detector
+    is a ghost only if it went astray before (reflected by a glass face, or met a face twice) or met no mirror at
+    all (sky light through a hole). Light that crossed the detector's back first (a detector standing in the
+    incoming beam, as a Schmidt camera's) is stopped by it: ``obscured_watts``, in neither the spot nor the
+    ghosts. The light of every source together: light one field at a time to read a field's spot.
+
+    Raises:
+        BlockTypeError: No detector of that name.
+    """
+    name = _detector(trace_3d, detector, "spot_3d")
+    s3, det = trace_3d.scene_3d, trace_3d.scene_3d.detectors[name]
+    starts, steps, watts, owner = _segments(trace_3d.trace)
+    none = {"detector": detector, "centroid_mm": None, "rms_mm": None, "rms_all_mm": None, "watts": 0.0,
+            "ghost_watts": 0.0, "obscured_watts": 0.0, "rays": 0}
+    if not len(starts):
+        _warn(f"spot_3d: no light reached {detector!r}")
+        return none
+    hit, sign, at = _crossings(s3, det, starts, steps, owner)
+    a, b = _ends(det)
+    along = _lift((b - a) / float(np.linalg.norm(b - a)))
+    facing = np.array([along[1], -along[0], 0.0])
+    ray_of = np.where(owner < 0, -owner - 1, owner)
+    mirrors = {p["name"] for p in s3.parts if "n" not in p and float(p.get("reflectance", 0.0)) >= 1.0}
+    first_back: Dict[int, int] = {}
+    for h, sg in zip(hit, sign):
+        if sg < 0:
+            first_back[int(ray_of[h])] = min(first_back.get(int(ray_of[h]), int(h)), int(h))
+    front = sign > 0
+    hit, at = hit[front], at[front]
+    obscured = np.zeros(len(hit), bool)
+    if mirrors:                                              # a mirror's reflection is the design, not a ghost
+        stray, met = _stray_segments(trace_3d.trace, mirrors, facing)
+        ghost = stray[hit] | ~met[hit]                       # astray, or sky light that met no mirror
+        # crossed the detector's back on the way in: the detector stands in that light, and stops it
+        obscured = np.array([first_back.get(int(ray_of[h]), len(steps)) < h for h in hit], bool)
+    else:
+        back = np.array([len(set(f for f in r.faces if f)) < len([f for f in r.faces if f])
+                         for r in trace_3d.trace.records], bool)  # a face met twice: reflected on the way
+        back[ray_of[steps @ facing < -1e-12]] = True             # or ran back
+        ghost = back[ray_of[hit]]
+    w = watts[hit]
+    obscured_w = float(w[obscured].sum())
+    hit, at, ghost, w = hit[~obscured], at[~obscured], ghost[~obscured], w[~obscured]
+    if not len(hit) or not float(w[~ghost].sum()) > 0.0:
+        _warn(f"spot_3d: no direct light reached {detector!r} from its front")
+        return {**none, "ghost_watts": float(w[ghost].sum()), "obscured_watts": obscured_w}
+    rel = at - _lift(0.5 * (a + b))
+    u, c = rel @ along, at[:, 2]                           # the scene's frame: (a, b) its plane, c out of it
+
+    def spread(keep: np.ndarray) -> Tuple[float, float, float]:
+        ww = w[keep]
+        cu, cc = float((ww * u[keep]).sum() / ww.sum()), float((ww * c[keep]).sum() / ww.sum())
+        return cu, cc, math.sqrt(float((ww * ((u[keep] - cu) ** 2 + (c[keep] - cc) ** 2)).sum() / ww.sum()))
+    cu, cc, rms = spread(~ghost)
+    direct = int((~ghost).sum())
+    if direct < FEW_RAYS:
+        _warn(f"spot_3d: {detector!r} was met by only {direct} direct rays, so its spot is rough. Raise trace_3d's rays")
+    return {"detector": detector, "centroid_mm": [cu, cc], "rms_mm": rms, "rms_all_mm": spread(np.ones(len(w), bool))[2],
+            "watts": float(w[~ghost].sum()), "ghost_watts": float(w[ghost].sum()), "obscured_watts": obscured_w,
+            "rays": direct}
+
+
 @block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"),
                "direction": (Optional_(DIRECTION), "the way the beam goes, [dx, dy] in the scene's plane; null: along "
                                                    "the scene's axis")},
@@ -720,13 +925,14 @@ def view_3d(trace_3d: Trace3D, detector: Optional[str] = None, rays: int = 60, v
         if _kind(light) not in ("Beam", "FlatLamp"):
             continue
         a, b = _ends(light)
+        width = float(np.linalg.norm(b - a))
         if s3.solid == "extrude":
             lamps["panels"].append((a, b, s3.length_mm))
         elif s3.flat_lights == "square":
-            lamps["panels"].append((a, b, float(np.linalg.norm(b - a))))
+            lamps["panels"].append((a, b, _depth(light, width)))
         else:
-            lamps["discs"].append((0.5 * (a + b), math.degrees(math.atan2(a[0] - b[0], b[1] - a[1])),
-                                   np.linalg.norm(b - a)))
+            lamps["discs"].append((0.5 * (a + b), math.degrees(math.atan2(a[0] - b[0], b[1] - a[1])), width,
+                                   _depth(light, width)))
     figure = render_setup_3d(trace_3d.trace, arrived=arrived, n_show=rays, end_length=2.0 * radius, cut_mm=radius,
                              cut_centre=(middle[0], middle[1]), discs=discs, panels=panels,
                              light_discs=lamps["discs"], light_panels=lamps["panels"], views=(view,))
@@ -930,6 +1136,8 @@ def _register() -> None:
 _register()
 
 from .catalogue import catalogue_index  # noqa: E402  -- registers the catalogue glass's block with these
+from . import lens_blocks  # noqa: E402,F401  -- and the imaging lens's blocks
+from . import lens_general  # noqa: E402,F401  -- and the general lens blocks
 
 __all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "eye_exposure", "far_field", "irradiance_per_watt",
-           "catalogue_index", "light_by_face_3d", "reading_3d", "to_3d", "trace_3d", "view_3d"]
+           "catalogue_index", "light_by_face_3d", "reading_3d", "spot_3d", "to_3d", "trace_3d", "view_3d"]

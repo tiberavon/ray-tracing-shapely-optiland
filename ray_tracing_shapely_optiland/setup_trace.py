@@ -295,7 +295,8 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
             the axis, in blue.
         panels: Rectangular ones, each ``(p1 (a, b), p2 (a, b), length_mm)``: from p1 to p2, and along c, in blue.
         tubes: Tubular receivers to draw, each ``(centre (a, b), diameter_mm, length_mm)``, along c, in blue.
-        light_discs, light_panels: Emitters, as ``discs`` and ``panels``, in amber.
+        light_discs, light_panels: Emitters, as ``discs`` and ``panels``, in amber; a light disc may carry a fourth
+            number, its depth out of the plane: an ellipse.
     """
     import vtk  # noqa: PLC0415
 
@@ -327,8 +328,8 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
         renderer.AddActor(_tube_actor(vtk, centre, diameter, length))
     for p1, p2, length in panels:
         renderer.AddActor(_panel_actor(vtk, p1, p2, length))
-    for centre, axis_deg, diameter in light_discs:
-        renderer.AddActor(_disc_actor(vtk, centre, axis_deg, diameter, colour=_AMBER))
+    for centre, axis_deg, diameter, *depth in light_discs:
+        renderer.AddActor(_disc_actor(vtk, centre, axis_deg, diameter, colour=_AMBER, depth=depth[0] if depth else None))
     for p1, p2, length in light_panels:
         renderer.AddActor(_panel_actor(vtk, p1, p2, length, colour=_AMBER))
     rng = np.random.default_rng(seed)
@@ -355,8 +356,10 @@ def render_setup_3d(trace: SetupTrace3D, *, arrived: Optional[np.ndarray] = None
 _BLUE, _AMBER = (0.15, 0.35, 0.85), (0.95, 0.65, 0.10)
 
 
-def _disc_actor(vtk, centre: Sequence[float], axis_deg: float, diameter: float, colour: Sequence[float] = _BLUE):
-    """A flat disc square to an in-plane axis, at a scene point, in the world (x = a, y = c, z = b)."""
+def _disc_actor(vtk, centre: Sequence[float], axis_deg: float, diameter: float, colour: Sequence[float] = _BLUE,
+                depth: Optional[float] = None):
+    """A flat disc square to an in-plane axis, at a scene point, in the world (x = a, y = c, z = b); with a
+    ``depth``, an ellipse: ``diameter`` in the plane, ``depth`` out of it."""
     a = np.radians(axis_deg)
     disc = vtk.vtkRegularPolygonSource()
     disc.SetNumberOfSides(64)
@@ -364,8 +367,17 @@ def _disc_actor(vtk, centre: Sequence[float], axis_deg: float, diameter: float, 
     disc.SetCenter(float(centre[0]), 0.0, float(centre[1]))
     disc.SetNormal(float(np.cos(a)), 0.0, float(np.sin(a)))
     disc.GeneratePolygonOn()
+    source = disc
+    if depth is not None and float(depth) != float(diameter):
+        stretch = vtk.vtkTransform()                  # out of the plane is world y: stretched about the centre
+        stretch.Translate(float(centre[0]), 0.0, float(centre[1]))
+        stretch.Scale(1.0, float(depth) / float(diameter), 1.0)
+        stretch.Translate(-float(centre[0]), 0.0, -float(centre[1]))
+        source = vtk.vtkTransformPolyDataFilter()
+        source.SetTransform(stretch)
+        source.SetInputConnection(disc.GetOutputPort())
     mapper = vtk.vtkPolyDataMapper()
-    mapper.SetInputConnection(disc.GetOutputPort())
+    mapper.SetInputConnection(source.GetOutputPort())
     actor = vtk.vtkActor()
     actor.SetMapper(mapper)
     actor.GetProperty().SetColor(*colour)

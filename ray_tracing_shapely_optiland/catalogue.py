@@ -27,12 +27,26 @@ dependency:
   catalogue, n_d (587.56 nm), ν_d, its spectral range, its thermal expansion
   where the data has it, and the data file it came from;
 - `index_at(name, wavelength_nm, catalog)`: its index at a wavelength;
+- `catalogue_material(name, catalog)`: the Optiland material itself, for a
+  sequential lens;
+- `printed_glass(name, indices, source=...)`: a glass that is not in the
+  catalogue (an old one, withdrawn), held at the indices a source prints for
+  it: exact at the printed wavelengths, linear between them, refused outside
+  them (Optiland's `DataMaterial`). Its name says it is printed, and where;
+- `band_material(name, band_um, reference=...)`: a crystal or other material
+  of Optiland's database for a band outside the visible (germanium, silicon,
+  zinc selenide in the thermal infrared), with the data set named, refused
+  unless its data covers the whole band. Optiland's default data set for a
+  name can stop in the near infrared (germanium's at 0.83 µm) and then gives
+  one edge index across the thermal band, without a warning;
 - the block `catalogue_index`: the same in a graph, wired into a prism's
   ``n_prism`` or a glass's ``n``.
 
-**Exact names only.** Optiland matches a name loosely and warns; a near
-match here is refused, with the name Optiland suggests, so a typo never
-traces another glass. **A wavelength outside the data's range is refused**:
+**Exact names only.** Optiland matches a name loosely and warns, and a near
+match keeps the name asked for while loading another glass's data (``F6`` in
+Schott's catalogue loads SF6). Here the match is strict: a near match is
+refused, with the glass Optiland would have loaded, so a typo or an obsolete
+name never traces another glass. **A wavelength outside the data's range is refused**:
 Optiland clamps it and returns the edge's index.
 ===============================================================================
 """
@@ -40,7 +54,8 @@ Optiland clamps it and returns the edge's index.
 from __future__ import annotations
 
 import warnings
-from typing import Any, Dict, List
+import math
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from ray_tracing_shapely.blocks.registry import block
 from ray_tracing_shapely.blocks.types import JSON, NUMBER, TEXT, BlockTypeError, Quantity
@@ -54,16 +69,22 @@ class CatalogueError(ValueError):
 
 
 def _material(name: str, catalog: str) -> Any:
-    from optiland.materials import Material  # noqa: PLC0415
+    # Strict, by Optiland's own rule: a near match keeps the name asked for and loads another glass's
+    # data (``F6`` in Schott's catalogue loads SF6), so the loaded name cannot show it (KW-OPTILAND-11).
+    # The policy as Optiland's enum, not its string: a string is accepted and kept, and `Material.to_dict` (so
+    # material equality, and `GhostAnalysis`'s path check) then fails on it.
+    from optiland.materials import MatchPolicy, Material  # noqa: PLC0415
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
-            m = Material(name, catalog)
+            return Material(name, catalog=catalog, match_policy=MatchPolicy.STRICT)
         except ValueError as exc:
-            raise CatalogueError(f"{catalog}: {exc}") from None
-    if str(m.name).casefold() != name.casefold():
-        raise CatalogueError(f"{catalog} has no glass named {name!r}; the nearest is {m.name!r}. Name it exactly")
-    return m
+            try:
+                near = Material(name, catalog=catalog, match_policy=MatchPolicy.BEST)
+            except ValueError:
+                raise CatalogueError(f"{catalog}: {exc}") from None
+    stem = near.filename.replace(chr(92), "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    raise CatalogueError(f"{catalog} has no glass named {name!r}; the nearest is {stem!r}. Name it exactly")
 
 
 def _n(m: Any, wavelength_nm: float) -> float:
@@ -92,6 +113,72 @@ def catalogue_glass(name: str, catalog: str = "schott") -> Dict[str, Any]:
             "source": f"Optiland's catalogue, {m.filename.replace(chr(92), '/').split('/database/')[-1]}"}
 
 
+def catalogue_material(name: str, catalog: str = "schott") -> Any:
+    """The catalogue glass ``name`` as an Optiland material, for a sequential ``Optic``.
+
+    Raises:
+        CatalogueError: no glass of that exact name in ``catalog``.
+    """
+    return _material(name, catalog)
+
+
+def printed_glass(name: str, indices: Mapping[float, float], *, source: str) -> Any:
+    """A glass held at the indices a source prints for it, as an Optiland material for a sequential ``Optic``.
+
+    Exact at the printed wavelengths, linear between them; a wavelength outside them is refused when traced. For a
+    glass the catalogue no longer holds, where a lens listing prints its indices at the lens's own wavelengths.
+
+    Args:
+        name: The glass's name, as printed.
+        indices: Wavelength (µm) to index, at least two.
+        source: Where the indices are printed (a book's figure, a data sheet); kept in the material's metadata
+            and in its name.
+
+    Raises:
+        CatalogueError: fewer than two points, a wavelength repeated or not positive, an index under 1 or not
+            finite, or no source.
+    """
+    from optiland.materials.data import DataMaterial  # noqa: PLC0415
+    if not source or not str(source).strip():
+        raise CatalogueError(f"{name}: a printed glass names its source")
+    pts = sorted((float(w), float(n)) for w, n in indices.items())
+    if len(pts) < 2:
+        raise CatalogueError(f"{name}: a printed glass needs at least two wavelengths, got {len(pts)}")
+    waves = [w for w, _ in pts]
+    if any(not (w > 0.0 and w < float("inf")) for w in waves) or len(set(waves)) != len(waves):
+        raise CatalogueError(f"{name}: wavelengths must be positive, finite and distinct, got {waves}")
+    if any(not (n >= 1.0 and n < float("inf")) for _, n in pts):
+        raise CatalogueError(f"{name}: indices must be finite and at least 1, got {[n for _, n in pts]}")
+    return DataMaterial.from_samples(waves, [n for _, n in pts], name=f"{name} (printed: {source})",
+                                     metadata={"glass": name, "source": str(source), "printed": [list(p) for p in pts]})
+
+
+def band_material(name: str, band_um: Sequence[float], *, reference: Optional[str] = None) -> Any:
+    """Optiland's material ``name`` from data set ``reference`` (its default when None), for a sequential
+    ``Optic`` used over the band ``band_um`` (its wavelengths, µm, any order).
+
+    Raises:
+        CatalogueError: no such material or data set, an empty band, or data that does not cover the band,
+            with the data set's file and range (Optiland would hold the edge's index beyond it).
+    """
+    from optiland.materials import Material  # noqa: PLC0415
+    waves = [float(w) for w in band_um]
+    if not waves or any(not (w > 0.0 and math.isfinite(w)) for w in waves):
+        raise CatalogueError(f"{name}: a band is one or more positive wavelengths, got {list(band_um)}")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            m = Material(name, reference=reference) if reference else Material(name)
+        except ValueError as exc:
+            raise CatalogueError(f"{name}: {exc}") from None
+    lo, hi = (float(x) for x in m.spectral_range())
+    if min(waves) < lo or max(waves) > hi:
+        src = m.filename.replace(chr(92), "/").split("/database/")[-1]
+        raise CatalogueError(f"{name} ({src}): its data runs {lo:g}-{hi:g} µm, not over {min(waves):g}-"
+                             f"{max(waves):g} µm; name a reference whose data covers the band")
+    return m
+
+
 def index_at(name: str, wavelength_nm: float, catalog: str = "schott") -> float:
     """The index of catalogue glass ``name`` at ``wavelength_nm``.
 
@@ -118,4 +205,5 @@ def catalogue_index(glass: str, catalog: str = "schott", wavelength: float = D_L
         raise BlockTypeError(f"catalogue_index: {exc}") from None
 
 
-__all__: List[str] = ["CatalogueError", "D_LINE_NM", "catalogue_glass", "catalogue_index", "index_at"]
+__all__: List[str] = ["CatalogueError", "D_LINE_NM", "catalogue_glass", "catalogue_index", "catalogue_material",
+                       "index_at", "printed_glass", "band_material"]

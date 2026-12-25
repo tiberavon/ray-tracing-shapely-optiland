@@ -50,6 +50,47 @@ traced, and returned.
     (`show_views`); an inline Jupyter viewer.
 - **Sweeps.** A revolved scene traced over many configurations in seeded chunks, locally or on Modal
   (`RevolvedSweepSpec`). An interrupted sweep resumes from its finished chunks with the same result.
+- **Imaging lenses** (`imaging`, `lens_*`), with the core's `optical_elements.imaging` algebra, following Sasián's
+  *Introduction to Lens Design*, Shannon's *The Art and Science of Optical Design* and Kidger's *Fundamental
+  Optical Design* and *Intermediate Optical Design*:
+  - a lens from a prescription or a specification (`prescription_optic`, `lens_design`), its glasses from a catalogue
+    or held at a book's printed indices (`catalogue.printed_glass`);
+  - optimisation by Optiland and in Shannon's stages (`lens_staged`); evaluation (`lens_evaluation`: MTF, Strehl,
+    the sine condition), stress, pupils and systems, ghosts by three routes, zoom configurations, mirrors,
+    miniature and stock lenses;
+  - tolerancing from per-surface tables by Monte Carlo, with compensators and any measure (`lens_tolerance`), run as
+    stored sweeps;
+  - a lens's operating point (`lens_operating`: through-focus MTF, best focus, stopped down, used conjugates) and its
+    relative illumination by four routes, the 3D trace among them (`lens_radiometry`);
+  - vignetting from the clear apertures (`lens_vignetting`); the lens as a 2D section (`lens_section`), revolved and
+    traced in 3D, or traced in 2D into an agent context of its own, its faces named as the lens's surfaces, for
+    ghost paths, the rim that stops a ray, edge hits and TIR (`traced_section`, `trace_lens_section`); blocks and read-only agent tools for the design steps (`lens_blocks`, `lens_agentic`);
+  - any lens the builders make read back as the core's `LensPrescription` record and rebuilt from it exactly
+    (`lens_prescription`), and asked by SQL: thirteen tables (surfaces, paraxial rays, aberrations by order, real
+    rays, spots, MTF, foci, stress, merit items, tolerances, ghosts) each filled by the function that computes it
+    when a query names it, with the stop shift, the sums' sensitivity and the limiting order (`lens_db`, the agent
+    tools `query_lens` and `describe_lens_schema`);
+  - Kidger's checks: the Seidel table from Optiland's own aimed chief ray (`lens_tables`), ray fans and the
+    wavefront measured beside Optiland's (`lens_measures`), an afocal image judged in angle (`lens_afocal`), a
+    material of a band beyond the visible refused where its data stops (`catalogue.band_material`), and a
+    catadioptric lens with each face used twice kept as one record, its obscuration by real rays and each face
+    drawn once (`lens_catadioptric`);
+  - from Kidger's *Intermediate Optical Design*: Buchdahl's fifth-order coefficients surface by surface, each
+    surface's row the change in the real rays' expansion across it, mirrors included with the index signed after
+    each reflection (`lens_buchdahl`), and a merit function of
+    weighted items in a design program's order, its rays found from their image-space cosines, with edge and
+    clear-radius limits (`lens_merit`), and where each colour focuses, paraxially, at its best and zone by zone,
+    for a lens's secondary spectrum and spherochromatism (`lens_colour`), and an afocal lens's wavefront from a
+    plane and its coma by the sine condition's output height (`lens_afocal`), and a zoom listing built at each of
+    its positions as its own lens (`lens_zoom.listing_optic`), and a decentred listing built in absolute coordinates,
+    traced by real rays and focused by two close ones (`lens_decentred`), and test-plate fitting one surface at a
+    time with the rest reoptimised (`lens_staged.fit_test_plates`);
+  - the design flow (`lens_recipe`, `LensRecipeFlow`): the books' common recipe as fixed steps, from the
+    specification and layout through the Petzval budget, the groups, glass and thickness to a staged optimisation,
+    the limits and the tolerances, each step's decision and numbers recorded;
+  - glass for a model-glass lens (`lens_general.choose_glass`: the nearest catalogue glass by index and Abbe number),
+    the core's rule lenses checked against Optiland's trace and sums, and generated starting points from
+    `optiland.design` (`starting_points`, with the `design` extra).
 - **Blocks for the graph editor.** Found by the core's graph editor and agents once installed: `to_3d` (a 2D scene
   made solid), `trace_3d`, `reading_3d` (watts), `view_3d`, `far_field`, `light_by_face_3d` (where the light went,
   face by face), `eye_exposure` and `irradiance_per_watt`. A graph template adds them to a 2D graph. `to_3d`
@@ -64,6 +105,7 @@ Component pages, in the `ray_tracing_shapely` repository:
 - [`optiland_scene_bridge`](https://github.com/tiberavon/ray-tracing-shapely/blob/master/dev_doc/architecture/components/optiland_scene_bridge.md)
 - [`optiland_nsq_run_registry`](https://github.com/tiberavon/ray-tracing-shapely/blob/master/dev_doc/architecture/components/optiland_nsq_run_registry.md)
 - [`optiland_nsq_viewer`](https://github.com/tiberavon/ray-tracing-shapely/blob/master/dev_doc/architecture/components/optiland_nsq_viewer.md)
+- [`imaging_measures`](https://github.com/tiberavon/ray-tracing-shapely/blob/master/dev_doc/architecture/components/imaging_measures.md) and [`imaging_agentic`](https://github.com/tiberavon/ray-tracing-shapely/blob/master/dev_doc/architecture/components/imaging_agentic.md), beside the core's [`imaging_algebra`](https://github.com/tiberavon/ray-tracing-shapely/blob/master/dev_doc/architecture/components/imaging_algebra.md)
 
 The sibling package [`optiland-sms`](https://github.com/tiberavon/optiland-sms) is an Optiland plugin for the
 sequential engine (a profile's spline span as a surface). This package works in the non-sequential engine.
@@ -73,9 +115,10 @@ sequential engine (a profile's spline span as a surface). This package works in 
 ```bash
 pip install ray-tracing-shapely-optiland
 pip install "ray-tracing-shapely-optiland[notebook]"   # with the inline notebook viewer
+pip install "ray-tracing-shapely-optiland[design]"     # with generated starting points (protolens, torch)
 ```
 
-Python 3.11 or newer, `ray_tracing_shapely` 0.6.1 or newer, Optiland 0.6.3 or newer. From a checkout:
+Python 3.11 or newer, `ray_tracing_shapely` 0.7.0 or newer, Optiland 0.7.1 or newer. From a checkout:
 `pip install -e ".[dev]"`.
 
 ## Citing

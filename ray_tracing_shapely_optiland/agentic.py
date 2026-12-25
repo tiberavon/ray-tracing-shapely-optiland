@@ -29,6 +29,11 @@ Two explicit steps, as for the 2D tools:
     agentic.set_nsq_context(scene, result)     # after each trace
     agentic.set_comparison_context(cmp)        # after compare.compare_2d_3d, if run
 
+``register()`` also adds the imaging lenses' read-only tools (`lens_agentic`:
+``list_lenses``, ``describe_lens``, ``lens_aberrations``, ``lens_section_check``, ``lens_merit``,
+``lens_sampling``),
+which read the lenses set with ``lens_agentic.set_lens_context``.
+
 ``register()`` is never called at import, so importing the bridge in a batch
 job does not change what an assistant sees. Register before the MCP server
 starts (``mcp_server.start_background``): one server publishes the 2D and
@@ -61,6 +66,7 @@ from ray_tracing_shapely.analysis.agentic_db import execute_query
 from ray_tracing_shapely.analysis.agentic_tools import get_extension_context, set_extension_context
 from ray_tracing_shapely.analysis.tool_registry import get_agentic_tools, register_tool
 
+from .lens_agentic import TOOLS as LENS_TOOLS
 from .nsq_db import create_nsq_database, get_nsq_schema_description
 
 if TYPE_CHECKING:
@@ -469,14 +475,16 @@ TOOLS = [
                                                       "How many differing rays to list.", "default": 20}},
       "required": []}),
 ]
+TOOLS += LENS_TOOLS            # the imaging lenses' tools (`lens_agentic`), published with these
 
 
 def register() -> bool:
     """
-    Add the 3D tools to the core's tool lists, once, and the two comparison
+    Add the 3D tools and the lens tools to the core's tool lists, once, and three
     flows to the flows that can be started by name, for the generic flow
-    tools: ``compare_2d_3d`` (2D against 3D, ray by ray) and
-    ``compare_slice_3d`` (a rayfile's 2D slice against its records in 3D);
+    tools: ``compare_2d_3d`` (2D against 3D, ray by ray),
+    ``compare_slice_3d`` (a rayfile's 2D slice against its records in 3D) and
+    ``lens_recipe`` (a lens by the common recipe, each decision recorded);
     and lets the core's ``load_run_context`` load a run folder's
     ``nsq_events.sqlite`` (``load_nsq_context``). Call before the MCP server
     starts.
@@ -494,6 +502,7 @@ def register() -> bool:
 
     register_flow_kind("compare_2d_3d", "ray_tracing_shapely_optiland.comparison_flow:Compare2D3DFlow")
     register_flow_kind("compare_slice_3d", "ray_tracing_shapely_optiland.slice_comparison_flow:SliceCompareFlow")
+    register_flow_kind("lens_recipe", "ray_tracing_shapely_optiland.lens_recipe:LensRecipeFlow")
     present = {t["name"] for t in get_agentic_tools()}
     if all(fn.__name__ in present for fn, _, _ in TOOLS):
         return False

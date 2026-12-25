@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ray-tracing-shapely-optiland"
-version = "0.1.13"
+version = "0.2.0"
 description = "3D verification of ray_tracing_shapely nonimaging-optics designs via Optiland's non-sequential ray tracer -- scene assembly, notebook-embedded visualization, and ray/run persistence"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -59,14 +59,21 @@ dependencies = [
     # need 0.4.4's scene axis, attachment and assembly export, the revolved
     # trumpet's and the 3D invariants' 0.4.3's field_3d, generators and
     # flow-line designs.
-    "ray-tracing-shapely[radiometry,flows]>=0.6.1",
-    # 0.6.3 is the oldest release the tests pass on. Later Optiland changed the
-    # plane intersection's signature and the self-intersection threshold;
-    # geometry.PolygonPlaneGeometry follows whichever it finds.
-    "optiland>=0.6.3",
+    # 0.7.0: the imaging lenses build on the core's optical_elements.imaging
+    # (the lens record, bricks, steps, rule lenses), the blocks and flows.sweep.
+    "ray-tracing-shapely[radiometry,flows]>=0.7.0",
+    # 0.7.1: 0.7.0's self-intersection threshold let a ray re-hit the surface it
+    # had just left; 0.7.1 fixes it. geometry.PolygonPlaneGeometry follows
+    # either plane-intersection signature.
+    "optiland>=0.7.1",
 ]
 
 [project.optional-dependencies]
+design = [
+    # Generated starting points (`starting_points`): optiland.design, which needs protolens (torch, and
+    # weights downloaded on first use). optiland.design first ships in 0.7.0.
+    "optiland[design]>=0.7.1",
+]
 notebook = [
     # Inline Jupyter 3D interaction; see
     # dev_doc/architecture/components/optiland_nsq_viewer.md.
