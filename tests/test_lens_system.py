@@ -59,7 +59,7 @@ def _lens(**kw):
 def test_the_cores_sums_are_optilands_and_the_two_routes_agree():
     o = _lens()
     surfaces, stop = paraxial_surfaces(o)
-    mine = seidel_sums(surfaces).wave_coefficients(D_LINE_UM * 1e-3)
+    mine = seidel_sums(surfaces).wave_coefficients(D_LINE_UM)
     theirs = wave_coefficients(o)
     for k in TERMS:
         assert mine[k] == pytest.approx(theirs[k], rel=1e-9, abs=1e-12)

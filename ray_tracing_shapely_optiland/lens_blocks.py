@@ -128,9 +128,18 @@ class Lens:
 
     @property
     def prescription(self) -> Any:
-        """Its record (`P-LENS-PRESCRIPTION`), read from the optic as it is now (`lens_prescription.prescription_of`)."""
+        """Its record (`P-LENS-PRESCRIPTION`), read from the optic as it is now (`lens_prescription.prescription_of`),
+        with the citation its construction keeps (a lens from the collection). Once a step after the first has
+        changed it, the citation names the design as its origin, and the steps since."""
         from .lens_prescription import prescription_of  # noqa: PLC0415
-        return prescription_of(self.optic, name=self.spec.name)
+        record = prescription_of(self.optic, name=self.spec.name)
+        citation = self.construction.get("citation")
+        if not citation:
+            return record
+        since = [str(s.get("step")) for s in self.steps[1:]]
+        if since:
+            citation = f"Derived from a published design, changed since by: {', '.join(since)}. The design: {citation}"
+        return dataclasses.replace(record, citation=citation)
 
     def to_dict(self) -> Dict[str, Any]:
         """Its JSON form: the specification, the record (``prescription``), the steps and the construction; and,

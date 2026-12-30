@@ -30,7 +30,10 @@ it. This module adds the two things a designer reads off a book's table:
 - `wave_coefficients(optic)`: the primary aberrations as the wave
   coefficients W040, W131, W222, W220 and W311, **in waves** at the primary
   wavelength, at the edge of the pupil and the largest field;
-  `wave_coefficients_per_surface(optic)` gives each surface's share.
+  `wave_coefficients_per_surface(optic)` gives each surface's share;
+  `petzval_waves(optic)` the Petzval part of W220 alone, W220P = S_IV/4
+  (already inside W220: not to be added to it). `WAVE_TERM_MEANINGS` says
+  what each term is, for an answer that carries its own meaning.
 - `paraxial_summary(optic)`: EFL, F-number, back focal distance and total
   track at the primary wavelength.
 - `SweattMaterial`: Sweatt's model of a diffractive surface as a thin lens of
@@ -71,6 +74,16 @@ OPTILAND_TO_WAVE_SIGN = -1.0
 
 #: The wave coefficients, in the order `wave_coefficients` gives them.
 WAVE_TERMS: Tuple[str, ...] = ("W040", "W131", "W222", "W220", "W311")
+
+#: What each wave coefficient is, with its divisor from the Seidel sums (the book's sign).
+WAVE_TERM_MEANINGS: Dict[str, str] = {
+    "W040": "spherical aberration, S_I/8",
+    "W131": "coma, S_II/2",
+    "W222": "astigmatism, S_III/2",
+    "W220": "sagittal field curvature, (S_III + S_IV)/4: it holds half of W222",
+    "W220P": "Petzval field curvature alone, S_IV/4: already inside W220, do not add the two",
+    "W311": "distortion, S_V/2",
+}
 
 #: A row's medium: air (None), an Optiland material, a catalogue glass ``(name, catalog)``, or ``"mirror"``.
 Medium = Union[None, Any, Tuple[str, str]]
@@ -119,6 +132,56 @@ def _sweatt_class() -> type:
 def SweattMaterial(k_per_um: float = 1.0e4) -> Any:  # noqa: N802 -- it builds a material, read as a class
     """A Sweatt-model material, n = k·λ with λ in µm (the class is made on first use, as Optiland is imported)."""
     return _sweatt_class()(k_per_um)
+
+
+def _formula_class() -> type:
+    import optiland.backend as be  # noqa: PLC0415
+
+    class FormulaMaterial(_base_material()):
+        """A glass given by a dispersion formula and its coefficients (the record's formula medium): ``sellmeier``,
+        n² = 1 + Σ Bᵢλ²/(λ² − Cᵢ), or ``power_series``, n² = Σ aᵢλ^eᵢ; λ in air, in µm, the index relative to air.
+        ``record`` is the core's formula `Medium`, kept so the material reads back as it was written.
+        """
+
+        def __init__(self, record: Any) -> None:
+            super().__init__()
+            if record.kind != "formula":
+                raise ValueError(f"a FormulaMaterial needs a formula medium, got {record}")
+            self.record = record
+            self.name = record.glass or record.formula
+
+        def _cache_state(self) -> tuple:
+            return ("formula", self.record.formula, tuple(self.record.coefficients), tuple(self.record.terms))
+
+        def _calculate_n(self, wavelength: Any, **kwargs: Any) -> Any:
+            w = be.asarray(wavelength)
+            r = self.record
+            if r.formula == "sellmeier":
+                n2 = 1.0 + 0.0 * w
+                for b, c in zip(r.coefficients, r.terms):
+                    n2 = n2 + float(b) * w ** 2 / (w ** 2 - float(c))
+            else:
+                n2 = 0.0 * w
+                for a, e in zip(r.coefficients, r.terms):
+                    n2 = n2 + float(a) * w ** int(e)
+            return be.sqrt(n2)
+
+        def _calculate_k(self, wavelength: Any, **kwargs: Any) -> Any:
+            return 0.0 * be.asarray(wavelength)
+
+    return FormulaMaterial
+
+
+_FORMULA_CLASS: Any = None
+
+
+def FormulaMaterial(record: Any) -> Any:  # noqa: N802 -- it builds a material, read as a class
+    """An Optiland material from a record's formula medium (the class is made on first use, as Optiland is
+    imported)."""
+    global _FORMULA_CLASS
+    if _FORMULA_CLASS is None:
+        _FORMULA_CLASS = _formula_class()
+    return _FORMULA_CLASS(record)
 
 
 def _medium(medium: Medium) -> Any:
@@ -217,6 +280,18 @@ def wave_coefficients(optic: Any) -> Dict[str, float]:
     """The system's primary aberrations as wave coefficients, in waves at the primary wavelength (see the sign)."""
     S = _numpy(optic.aberrations.seidels()).reshape(5)
     return dict(zip(WAVE_TERMS, (float(w) for w in _waves(S, float(optic.primary_wavelength)))))
+
+
+def petzval_waves(optic: Any) -> Dict[str, Any]:
+    """W220P = S_IV/4, the Petzval part of W220 alone, in waves at the primary wavelength (the book's sign): the
+    ``sum`` and, with Optiland 0.7.0 or later, each surface's share (``per_surface``; None before)."""
+    lam_mm = float(optic.primary_wavelength) * 1e-3
+    S = _numpy(optic.aberrations.seidels()).reshape(5)
+    out: Dict[str, Any] = {"sum": float(OPTILAND_TO_WAVE_SIGN * S[3] / 4.0 / lam_mm), "per_surface": None}
+    per_surface = getattr(optic.aberrations, "seidels_per_surface", None)
+    if per_surface is not None:
+        out["per_surface"] = [float(OPTILAND_TO_WAVE_SIGN * x / 4.0 / lam_mm) for x in _numpy(per_surface())[3]]
+    return out
 
 
 def wave_coefficients_per_surface(optic: Any) -> Dict[str, List[float]]:
@@ -425,7 +500,8 @@ def thickened_optic(curvatures: Sequence[float], media: Sequence[Medium], *, foc
     return build(cs, paraxial_summary(build(cs))["bfd"])
 
 
-__all__: List[str] = ["C_LINE_UM", "D_LINE_UM", "F_LINE_UM", "Medium", "OPTILAND_TO_WAVE_SIGN", "SweattMaterial",
-                      "WAVE_TERMS", "abbe_glass", "glass_index", "glass_numbers", "paraxial_summary",
-                      "prescription_optic", "thickened_optic", "thickened_rows", "wave_coefficients",
+__all__: List[str] = ["C_LINE_UM", "D_LINE_UM", "F_LINE_UM", "FormulaMaterial", "Medium", "OPTILAND_TO_WAVE_SIGN",
+                      "SweattMaterial",
+                      "WAVE_TERMS", "WAVE_TERM_MEANINGS", "abbe_glass", "glass_index", "glass_numbers", "paraxial_summary",
+                      "petzval_waves", "prescription_optic", "thickened_optic", "thickened_rows", "wave_coefficients",
                       "wave_coefficients_per_surface"]

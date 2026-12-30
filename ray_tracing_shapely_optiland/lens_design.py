@@ -184,7 +184,7 @@ class Construction:
         """The thin system's wave coefficients, in waves (book sign)."""
         g = self.groups
         sums = self.structural.seidel_sums(y_p=g.epd / 2.0, phi=1.0 / g.f, K=g.K)
-        return sums.wave_coefficients(wavelength_um * 1e-3)
+        return sums.wave_coefficients(wavelength_um)
 
 
 TIES = ("copy", "mirror")

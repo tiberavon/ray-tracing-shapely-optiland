@@ -115,8 +115,10 @@ TABLES: Dict[str, Table] = {t.name: t for t in (
         "invariant|REAL|Lagrange invariant, the core table's (book sign), mm",
         "total_track|REAL|first surface to image, mm", "petzval_radius|REAL|thick-lens Petzval radius, mm (null: not read)",
         "object_distance|REAL|object to first surface, mm (null: at infinity)", "stop|INTEGER|stop surface, from 1",
-        "surfaces|INTEGER|surfaces between object and image", "primary_um|REAL|primary wavelength, µm"),
-        "imaging.paraxial_summary, Optiland's EPD/EPL/XPD/XPL, seidel_table_of's invariant, lens_stress"),
+        "surfaces|INTEGER|surfaces between object and image", "primary_um|REAL|primary wavelength, µm",
+        "citation|TEXT|the source the lens is cited from (a published design); null: none"),
+        "imaging.paraxial_summary, Optiland's EPD/EPL/XPD/XPL, seidel_table_of's invariant, lens_stress, the "
+        "record's citation"),
     Table("surfaces", "surface", _cols(
         "surface|INTEGER|from 1", "radius|REAL|mm (null: a plane)", "curvature|REAL|1/mm", "conic|REAL|Optiland's k",
         "a4|REAL|the h⁴ aspheric term (0: none)", "thickness|REAL|to the next vertex, mm (the last: to the image)",
@@ -356,7 +358,8 @@ class LensDatabase:
             invariant = None
         pa = o.paraxial
         return [(self.name, s["efl"], s["bfd"], s["fno"], _f(pa.EPD()), _f(pa.EPL()), _f(pa.XPD()), _f(pa.XPL()),
-                 invariant, s["total_track"], petzval, p.object_distance, p.stop, len(p.surfaces), p.primary_um)]
+                 invariant, s["total_track"], petzval, p.object_distance, p.stop, len(p.surfaces), p.primary_um,
+                 p.citation)]
 
     def _fill_surfaces(self) -> List[Tuple[Any, ...]]:
         from .imaging import C_LINE_UM, D_LINE_UM, F_LINE_UM  # noqa: PLC0415
@@ -406,7 +409,7 @@ class LensDatabase:
                     rows.append((k, nm, 3, "seidel_sum", part, getattr(sums, nm), "mm", w))
             from ray_tracing_shapely.optical_elements.imaging.structural import SeidelSums  # noqa: PLC0415
             total = SeidelSums(*(getattr(sph, nm) + getattr(asp, nm) for nm in names))
-            for nm, val in total.wave_coefficients(w * 1e-3).items():
+            for nm, val in total.wave_coefficients(w).items():
                 if nm == "W220P":
                     continue
                 rows.append((k, nm, 3, "wave_coefficient", "total", val, "waves", w))

@@ -70,7 +70,10 @@ from ray_tracing_shapely_optiland.imaging import _medium
 GLASS_ALIASES: Dict[str, Tuple[str, str]] = {
     "c79-80": ("Malitson", "SiO2"), "c7980": ("Malitson", "SiO2"), "silica": ("Malitson", "SiO2"),
     "fused silica": ("Malitson", "SiO2"), "sio2": ("Malitson", "SiO2"), "uvfs": ("Malitson", "SiO2"),
-    "caf2": ("Malitson", "CaF2"),
+    "caf2": ("Malitson", "CaF2"), "fused_silica": ("Malitson", "SiO2"),
+    # The crystals of the open stock catalogue (`stock_sources`), as refractiveindex.info's entries it used.
+    "znse": ("Connolly", "ZnSe"), "si": ("Li-293K", "Si"), "silicon": ("Li-293K", "Si"),
+    "mgf2": ("Dodge-o", "MgF2"), "sapphire": ("Malitson-o", "Al2O3"),
 }
 
 

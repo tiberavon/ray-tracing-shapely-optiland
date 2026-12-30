@@ -30,8 +30,8 @@ The core's `LensPrescription` is the one record of a lens; an Optiland
 What the record cannot hold is refused by name, never dropped: a surface
 type other than a sphere, plane, conic, even asphere or paraxial surface, a
 material other than air, a catalogue glass, a named material, printed
-indices, an Abbe glass with Buchdahl's model, an index alone or Sweatt's
-model, a field off the y axis, a physical aperture other than a circle, an
+indices, an Abbe glass with Buchdahl's model, an index alone, Sweatt's
+model or a dispersion formula, a field off the y axis, a physical aperture other than a circle, an
 aperture of another kind. The image surface's medium is not read (it changes
 no ray); `optic_of` gives it the last medium, as `imaging.prescription_optic`
 does.
@@ -85,6 +85,9 @@ def material_of(medium: Optional[Medium]) -> Any:
     if k == "sweatt":
         from .imaging import SweattMaterial  # noqa: PLC0415
         return SweattMaterial(medium.sweatt)
+    if k == "formula":
+        from .imaging import FormulaMaterial  # noqa: PLC0415
+        return FormulaMaterial(medium)
     from optiland.materials import IdealMaterial  # noqa: PLC0415
     return IdealMaterial(n=float(medium.n))
 
@@ -183,6 +186,8 @@ def medium_of(material: Any, where: str = "a material") -> Optional[Medium]:
         return None
     if type(material).__name__ == "SweattMaterial":
         return Medium(sweatt=float(material.k_per_um))
+    if type(material).__name__ == "FormulaMaterial":
+        return material.record
     if isinstance(material, IdealMaterial):
         if _f(material.absorp):
             raise PrescriptionError(f"{where}: an ideal material with absorption")

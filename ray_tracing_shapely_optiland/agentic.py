@@ -30,9 +30,13 @@ Two explicit steps, as for the 2D tools:
     agentic.set_comparison_context(cmp)        # after compare.compare_2d_3d, if run
 
 ``register()`` also adds the imaging lenses' read-only tools (`lens_agentic`:
-``list_lenses``, ``describe_lens``, ``lens_aberrations``, ``lens_section_check``, ``lens_merit``,
+``list_lenses``, ``describe_lens``, ``lens_aberrations``, ``lens_wavefront_by_surface``,
+``lens_section_check``, ``lens_merit``,
 ``lens_sampling``),
-which read the lenses set with ``lens_agentic.set_lens_context``.
+which read the lenses set with ``lens_agentic.set_lens_context``, and the lens
+collection's three (`lens_collection`: ``describe_collection_schema``,
+``query_collection``, ``open_collection_design``), which find a published design
+and open it as one of those lenses.
 
 ``register()`` is never called at import, so importing the bridge in a batch
 job does not change what an assistant sees. Register before the MCP server
@@ -67,6 +71,7 @@ from ray_tracing_shapely.analysis.agentic_tools import get_extension_context, se
 from ray_tracing_shapely.analysis.tool_registry import get_agentic_tools, register_tool
 
 from .lens_agentic import TOOLS as LENS_TOOLS
+from .lens_collection import COLLECTION_TOOLS
 from .nsq_db import create_nsq_database, get_nsq_schema_description
 
 if TYPE_CHECKING:
@@ -476,6 +481,7 @@ TOOLS = [
       "required": []}),
 ]
 TOOLS += LENS_TOOLS            # the imaging lenses' tools (`lens_agentic`), published with these
+TOOLS += COLLECTION_TOOLS      # the lens collection's tools (`lens_collection`): find a published design, open it
 
 
 def register() -> bool:

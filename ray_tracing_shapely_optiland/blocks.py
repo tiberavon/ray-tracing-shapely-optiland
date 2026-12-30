@@ -1138,6 +1138,7 @@ _register()
 from .catalogue import catalogue_index  # noqa: E402  -- registers the catalogue glass's block with these
 from . import lens_blocks  # noqa: E402,F401  -- and the imaging lens's blocks
 from . import lens_general  # noqa: E402,F401  -- and the general lens blocks
+from . import lens_collection  # noqa: E402,F401  -- and the lens collection's block
 
 __all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "eye_exposure", "far_field", "irradiance_per_watt",
            "catalogue_index", "light_by_face_3d", "reading_3d", "spot_3d", "to_3d", "trace_3d", "view_3d"]

@@ -49,6 +49,7 @@ import numpy as np
 
 from ray_tracing_shapely.optical_elements.imaging.pupils import (lagrange_invariant, pupil_chromatic,
                                                                  pupil_coefficients as _exchanged_coefficients,
+                                                                 pupil_coefficients_mm,
                                                                  pupil_from_image, relative_illumination, seidel_sums,
                                                                  slopes, ubar_prime)
 from ray_tracing_shapely_optiland.imaging import prescription_optic
@@ -67,8 +68,8 @@ def _f(x: Any) -> float:
     return float(np.asarray(be.to_numpy(x), dtype=float).ravel()[0])
 
 
-def _primary_mm(optic: Any) -> float:
-    return float(optic.primary_wavelength) * 1e-3
+def _primary_um(optic: Any) -> float:
+    return float(optic.primary_wavelength)
 
 
 #: The coefficients odd in the field: they change sign when the field is taken on the other side of the axis.
@@ -96,12 +97,12 @@ def pupil_coefficients(optic: Any) -> Dict[str, Any]:
         ValueError: a surface moved off the axis.
     """
     surfaces, _ = paraxial_surfaces(optic, finite_object=True)
-    lam = _primary_mm(optic)
+    lam = _primary_um(optic)
     image = seidel_sums(surfaces).wave_coefficients(lam)
     K = lagrange_invariant(surfaces)
     sl = slopes(surfaces)
     return {"exchanged": _field_up(_exchanged_coefficients(surfaces, lam), K),
-            "identities": _field_up(pupil_from_image(image, K, wavelength=lam, **sl), K),
+            "identities": _field_up(pupil_from_image(image, K, wavelength_um=lam, **sl), K),
             "image": _field_up({k: image[k] for k in ("W040", "W131", "W222", "W220", "W311")}, K), "K": abs(K),
             "slopes": sl}
 
@@ -112,14 +113,14 @@ def seidel_waves(optic: Any) -> Dict[str, float]:
     image-space marginal slope, so a lens that images to infinity reads NaN there; these do not use it. The field
     is taken on the side that makes 𝒦 positive, as Optiland's are."""
     surfaces, _ = paraxial_surfaces(optic, finite_object=True)
-    w = seidel_sums(surfaces).wave_coefficients(_primary_mm(optic))
+    w = seidel_sums(surfaces).wave_coefficients(_primary_um(optic))
     return _field_up({k: w[k] for k in ("W040", "W131", "W222", "W220", "W311")}, lagrange_invariant(surfaces))
 
 
 def relative_illumination_13_6(optic: Any, H: float = 1.0) -> float:
     """Eq. 13.6 for the lens: 1 − (2ū′² − 4W̄131/𝒦)H², ū′ the chief ray's slope in image space."""
     surfaces, _ = paraxial_surfaces(optic, finite_object=True)
-    W131 = _exchanged_coefficients(surfaces)["W131"]
+    W131 = pupil_coefficients_mm(surfaces)["W131"]
     return relative_illumination(H, slopes(surfaces)["ubar_prime"], W131, lagrange_invariant(surfaces))
 
 

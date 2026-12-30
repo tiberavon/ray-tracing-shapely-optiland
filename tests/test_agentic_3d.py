@@ -193,7 +193,7 @@ def test_a_run_folder_loads_its_2d_run_and_its_3d_log_into_one_context(traced, t
         conn.execute("SELECT 1")
 
 
-def test_register_adds_the_seventeen_tools_once(monkeypatch):
+def test_register_adds_the_twenty_one_tools_once(monkeypatch):
     monkeypatch.setattr(agentic_tools, "_RUN_FILE_LOADERS", {})
     monkeypatch.setattr(tool_registry, "_REGISTRY", list(tool_registry._REGISTRY))
     monkeypatch.setattr(tool_registry, "_EXTERNAL_TOOLS", [])
@@ -202,10 +202,12 @@ def test_register_adds_the_seventeen_tools_once(monkeypatch):
     before = len(get_exposed_tools())
     assert agentic.register() is True
     assert agentic.register() is False
-    names = [t["name"] for t in get_agentic_tools()][-17:]
+    names = [t["name"] for t in get_agentic_tools()][-21:]
     assert names == ["describe_nsq_scene", "describe_nsq_schema", "query_nsq", "nsq_path_spectrum",
-                     "compare_2d_3d_summary", "list_lenses", "describe_lens", "lens_aberrations", "lens_section_check",
+                     "compare_2d_3d_summary", "list_lenses", "describe_lens", "lens_aberrations", "lens_wavefront_by_surface",
+                     "lens_section_check",
                      "trace_lens_section", "lens_merit", "describe_lens_schema", "query_lens", "lens_stop_shift", "lens_sensitivity",
-                     "lens_limit", "lens_sampling"]
-    assert len(get_exposed_tools()) == before + 17 and check_tool_lists() == []
+                     "lens_limit", "lens_sampling", "describe_collection_schema", "query_collection",
+                     "open_collection_design"]
+    assert len(get_exposed_tools()) == before + 21 and check_tool_lists() == []
     assert agentic_tools._RUN_FILE_LOADERS == {"nsq_events.sqlite": agentic.load_nsq_context}

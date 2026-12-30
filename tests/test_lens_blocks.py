@@ -174,6 +174,18 @@ def test_the_lens_tools_read_what_is_set(no_context):
     assert d["specification"]["focal_length"] == 100.0 and math.isfinite(d["metrics"]["rms_um"]["1"])
     ab = lens_agentic.lens_aberrations("doublet")["data"]
     assert len(ab["per_surface"]["W040"]) == 3 and set(ab["sum"]) >= {"W040", "W131"}
+    # the answer says its unit, wavelength, sign and terms; W220P is the Petzval part of W220: W220 - W222/2
+    assert ab["unit"] == "waves" and ab["wavelength_um"] == pytest.approx(D_LINE_UM) and "opposite" in ab["sign"]
+    assert set(ab["terms"]) == set(ab["sum"])
+    assert ab["sum"]["W220P"] == pytest.approx(ab["sum"]["W220"] - ab["sum"]["W222"] / 2, rel=1e-9, abs=1e-12)
+    assert sum(ab["per_surface"]["W220P"]) == pytest.approx(ab["sum"]["W220P"], rel=1e-9, abs=1e-12)
+    wf = lens_agentic.lens_wavefront_by_surface(1.0, "doublet")["data"]
+    assert wf["unit"] == "waves RMS" and wf["wavelength_um"] == pytest.approx(D_LINE_UM) and "book sign" in wf["sign"]
+    assert set(wf["per_surface"]) == set(wf["seidel_per_surface"]) == {"1", "2", "3"}
+    for term in ("coma", "astigmatism", "spherical"):   # surfaces + image shift = the whole lens (to the rounding)
+        assert sum(r[term] for r in wf["per_surface"].values()) + wf["image_shift"][term] == pytest.approx(
+            wf["total"][term], abs=5e-4)
+    assert lens_agentic.lens_wavefront_by_surface(1.0, "nothing")["status"] == "error"
     assert lens_agentic.lens_section_check("again", wavelength_nm=D_LINE_UM * 1000)["data"]["agree"]
     assert lens_agentic.describe_lens("nothing")["status"] == "error"
     assert json.dumps(lens.to_dict(), sort_keys=True) == before        # read, never changed

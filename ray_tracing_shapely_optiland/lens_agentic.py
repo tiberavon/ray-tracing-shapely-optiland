@@ -27,7 +27,8 @@ Lenses are put in view by name, after they are made:
 The tools read and never change: which lenses there are; one lens's
 specification, prescription and numbers (first order, wave coefficients, spot,
 distortion, and the steps that made it); its wave coefficients surface by
-surface; how its 2D section traces against Optiland; its merit function by
+surface; the Zernike terms each surface adds to the real wavefront; how
+its 2D section traces against Optiland; its merit function by
 the categories of Sasián's eq. 11.2; and whether its field sampling is enough
 (the RMS spot over equal-area field points, more points until it settles).
 
@@ -143,20 +144,65 @@ def describe_lens(name: Optional[str] = None) -> Dict[str, Any]:
                 "prescription": out["prescription"].to_dict()})
 
 
+#: The sign of `lens_aberrations`' coefficients, said in its answer.
+WAVE_SIGN_NOTE = ("book sign: a positive thin lens has positive W040. Optiland's own seidels() has the opposite sign: "
+                  "do not mix the two")
+
+
 def lens_aberrations(name: Optional[str] = None) -> Dict[str, Any]:
-    """One lens's primary aberrations surface by surface: W040, W131, W222, W220, W311 in waves at the primary
-    wavelength (the book's sign), each surface's share and the sum.
+    """One lens's primary aberrations surface by surface: W040, W131, W222, W220, W311 and W220P in waves at the
+    primary wavelength (the book's sign), each surface's share and the sum, with the unit, the wavelength, the sign
+    and what each term is.
 
     Args:
         name: The lens; may be left out when one is set.
     """
-    from .imaging import wave_coefficients, wave_coefficients_per_surface  # noqa: PLC0415
+    from .imaging import (WAVE_TERM_MEANINGS, petzval_waves, wave_coefficients,  # noqa: PLC0415
+                          wave_coefficients_per_surface)
     try:
         lens = _lens(name)
     except RuntimeError as e:
         return _error(str(e))
     try:
-        return _ok({"per_surface": wave_coefficients_per_surface(lens.optic), "sum": wave_coefficients(lens.optic)})
+        per_surface, total = wave_coefficients_per_surface(lens.optic), wave_coefficients(lens.optic)
+        petzval = petzval_waves(lens.optic)
+        per_surface["W220P"], total["W220P"] = petzval["per_surface"], petzval["sum"]
+        return _ok({"per_surface": per_surface, "sum": total, "unit": "waves",
+                    "wavelength_um": float(lens.optic.primary_wavelength), "sign": WAVE_SIGN_NOTE,
+                    "terms": dict(WAVE_TERM_MEANINGS)})
+    except Exception as e:  # noqa: BLE001 -- C-AGENT-01
+        return _error(f"{type(e).__name__}: {e}")
+
+
+def lens_wavefront_by_surface(field_hy: float = 1.0, name: Optional[str] = None) -> Dict[str, Any]:
+    """One lens's real wavefront surface by surface at one field: the Zernike terms each surface adds (focus,
+    astigmatism, coma, trefoil, spherical and the secondary astigmatism, coma and spherical), in waves RMS (Noll) at
+    the primary wavelength, from real rays; the image shift and the whole lens (Optiland's ZernikeOPD); beside them,
+    each surface's Seidel terms put in the same RMS terms; with the unit, the wavelength, the sign and each term's
+    (n, m). Not comparable with lens_aberrations' W040, W131... directly: those are heights at the edge of the pupil.
+
+    Args:
+        field_hy: The field, as a fraction of the largest (the angle over the largest angle); 1 by default.
+        name: The lens; may be left out when one is set.
+    """
+    from .imaging import wave_coefficients_per_surface  # noqa: PLC0415
+    from .lens_wavefront import paraxial_field, seidel_as_zernike, wavefront_by_surface  # noqa: PLC0415
+    try:
+        lens = _lens(name)
+    except RuntimeError as e:
+        return _error(str(e))
+    try:
+        result = wavefront_by_surface(lens.optic, float(field_hy))
+        out = result.summary()
+        W = wave_coefficients_per_surface(lens.optic)
+        H = paraxial_field(lens.optic, float(field_hy)) if field_hy else 0.0
+        out["seidel_per_surface"] = {
+            str(s): {k: round(v, 4) for k, v in seidel_as_zernike({t: W[t][i] for t in W}, H).items() if k != "tilt"}
+            for i, s in enumerate(result.surface_numbers)}
+        out["seidel_note"] = ("each surface's Seidel terms (third order, what the surface does alone) in the same "
+                              "waves RMS; the real terms also hold the higher orders and what a surface induces "
+                              "from the aberration reaching it")
+        return _ok(out)
     except Exception as e:  # noqa: BLE001 -- C-AGENT-01
         return _error(f"{type(e).__name__}: {e}")
 
@@ -365,8 +411,19 @@ TOOLS = [
                     "coefficients (waves), RMS spot (µm) at 0, 0.7 and 1 of the field, distortion (%), each step's spot.",
      {"type": "object", "properties": dict(_NAME), "required": []}),
     (lens_aberrations, "One imaging lens's primary aberrations surface by surface: the wave coefficients W040, W131, "
-                       "W222, W220, W311 in waves, each surface's share and their sum.",
+                       "W222, W220, W311 and W220P (the Petzval part, already inside W220) in waves at the primary "
+                       "wavelength, each surface's share and their sum; the answer carries its unit, wavelength, "
+                       "sign (the book's, opposite to Optiland's seidels()) and what each term is.",
      {"type": "object", "properties": dict(_NAME), "required": []}),
+    (lens_wavefront_by_surface, "One imaging lens's real wavefront surface by surface at one field: the Zernike "
+                                "terms (Noll, waves RMS at the primary wavelength) each surface adds, from real rays: "
+                                "focus, astigmatism, coma, trefoil, spherical and their secondary terms; the image "
+                                "shift, the whole lens and its RMS; each surface's Seidel terms in the same units "
+                                "beside them. Where the Seidel terms stop being enough. Not the W040, W131... of "
+                                "lens_aberrations (heights at the pupil's edge).",
+     {"type": "object", "properties": {"field_hy": {"type": "number", "description": "The field as a fraction of "
+                                                    "the largest, 0 to 1; 1 by default."}, **_NAME},
+      "required": []}),
     (lens_section_check, "How one imaging lens's section in the 2D scene traces against Optiland's sequential trace: "
                          "the same meridional rays' heights on the image plane, the worst difference in mm, the "
                          "stated tolerance, and the faces laid flat in 2D.",
@@ -419,6 +476,7 @@ TOOLS = [
       "required": []}),
 ]
 
-__all__ = ["LENS_KEY", "TOOLS", "database_of", "describe_lens", "describe_lens_schema", "lens_aberrations", "lens_limit",
-           "lens_merit", "lens_sampling", "lens_section_check", "lens_sensitivity", "lens_stop_shift", "list_lenses",
+__all__ = ["LENS_KEY", "TOOLS", "database_of", "describe_lens", "describe_lens_schema", "lens_aberrations", "WAVE_SIGN_NOTE", "lens_limit",
+           "lens_merit", "lens_sampling", "lens_section_check", "lens_sensitivity", "lens_stop_shift",
+           "lens_wavefront_by_surface", "list_lenses",
            "query_lens", "set_lens_context", "trace_lens_section"]

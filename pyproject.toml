@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ray-tracing-shapely-optiland"
-version = "0.2.0"
+version = "0.2.1"
 description = "3D verification of ray_tracing_shapely nonimaging-optics designs via Optiland's non-sequential ray tracer -- scene assembly, notebook-embedded visualization, and ray/run persistence"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -61,7 +61,9 @@ dependencies = [
     # flow-line designs.
     # 0.7.0: the imaging lenses build on the core's optical_elements.imaging
     # (the lens record, bricks, steps, rule lenses), the blocks and flows.sweep.
-    "ray-tracing-shapely[radiometry,flows]>=0.7.0",
+    # 0.7.1: the wave coefficients take the wavelength in µm (wavelength_um),
+    # the lens record's format 2 (formula glasses, citation), the collection.
+    "ray-tracing-shapely[radiometry,flows]>=0.7.1",
     # 0.7.1: 0.7.0's self-intersection threshold let a ray re-hit the surface it
     # had just left; 0.7.1 fixes it. geometry.PolygonPlaneGeometry follows
     # either plane-intersection signature.
@@ -82,6 +84,11 @@ notebook = [
     "trame",
     "trame-vtk",
     "trame-vuetify",
+]
+collection = [
+    # The lens collection (`lens_collection`): the published designs it converts, pinned to the release the
+    # converter was written against. Their data is not this package's; each lens cites its source.
+    "os-optics-lens==0.4.0",
 ]
 dev = [
     "pytest>=7.0.0",

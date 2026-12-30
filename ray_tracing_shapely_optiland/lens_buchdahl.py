@@ -176,13 +176,18 @@ def _signed_indices(o: Any, w: float) -> np.ndarray:
     return n
 
 
-def _prepared(optic: Any) -> Any:
+def _check_centred(optic: Any) -> None:
+    """Raise ValueError at the first decentred or tilted surface."""
     S = optic.surfaces
     for k in range(1, S.num_surfaces - 1):
         cs = S[k].geometry.cs
         moved = [abs(float(np.ravel(getattr(cs, a))[0])) for a in ("x", "y", "rx", "ry", "rz")]
         if any(m > 0 for m in moved):
             raise ValueError(f"surface {k} is decentred or tilted: only centred systems are read")
+
+
+def _prepared(optic: Any) -> Any:
+    _check_centred(optic)
     o = copy.deepcopy(optic)
     o.ray_tracer.set_aiming("paraxial")
     return o

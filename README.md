@@ -91,6 +91,11 @@ traced, and returned.
   - glass for a model-glass lens (`lens_general.choose_glass`: the nearest catalogue glass by index and Abbe number),
     the core's rule lenses checked against Optiland's trace and sums, and generated starting points from
     `optiland.design` (`starting_points`, with the `design` extra).
+  - the real wavefront surface by surface (`lens_wavefront`): the Zernike terms each surface adds, from one trace of
+    real rays, adding up to Optiland's own; and the Seidel coefficients in the same terms;
+  - the lens collection (`lens_collection`, with the `collection` extra): published designs built into a collection
+    on the user's machine, each checked in Optiland, searched by parameters or SQL and opened as a lens with its
+    citation; and stock lenses from optoparts, each part's focal length checked in Optiland, for `substitute`.
 - **Blocks for the graph editor.** Found by the core's graph editor and agents once installed: `to_3d` (a 2D scene
   made solid), `trace_3d`, `reading_3d` (watts), `view_3d`, `far_field`, `light_by_face_3d` (where the light went,
   face by face), `eye_exposure` and `irradiance_per_watt`. A graph template adds them to a 2D graph. `to_3d`
@@ -118,7 +123,7 @@ pip install "ray-tracing-shapely-optiland[notebook]"   # with the inline noteboo
 pip install "ray-tracing-shapely-optiland[design]"     # with generated starting points (protolens, torch)
 ```
 
-Python 3.11 or newer, `ray_tracing_shapely` 0.7.0 or newer, Optiland 0.7.1 or newer. From a checkout:
+Python 3.11 or newer, `ray_tracing_shapely` 0.7.1 or newer, Optiland 0.7.1 or newer. From a checkout:
 `pip install -e ".[dev]"`.
 
 ## Citing
@@ -131,6 +136,15 @@ Cite this package and ray-tracing-shapely. `CITATION.cff` has the metadata for b
 
 `catalogue_index` reads a glass from Optiland's copy of the [refractiveindex.info](https://refractiveindex.info)
 database, which is in the public domain (CC0); its Schott glasses come from Schott's catalogue in Zemax AGF form.
+
+**Published lens designs.** The lens collection converts the designs of
+[os-optics-lens](https://github.com/JunLin615/os-optics-lens) (MIT, with a notice for some records; release
+0.4.0), most of them transcribed from patents' numerical examples, into lens records. None of that data ships
+with this project: the user installs the source (`pip install "ray-tracing-shapely-optiland[collection]"`), and
+the collection is built on the user's machine with the source's licence and notice files beside it. Each lens
+carries its own citation (the patent or file it was transcribed from, the record and its revision), and the
+records credited to a person keep the credit. A published prescription may be studied and simulated; making or
+selling the lens may need a licence while its patent is in force.
 
 ## Licence
 
