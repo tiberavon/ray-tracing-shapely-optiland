@@ -21,7 +21,11 @@ The adapter's own parts, which need neither protolens nor torch
 - a candidate and a set survive JSON;
 - a request out of the generator's domain is noted, and one it cannot
   express is not sent, and says why;
-- without the ``design`` extra, the call says what to install.
+- without the ``design`` extra, the call says what to install;
+- a sweep reads a lens's accepted light against the gate its configuration
+  names, else the specification's, else the even gate the specification
+  fills; a batch of published lenses is one job, a lens that cannot be
+  opened a refused row, and the merge counts them.
 The generator itself (its candidates, their reproducibility with a seed) is
 run in the notebook `45_p5_protolens_beside_the_book`: it downloads weights and
 takes minutes.
@@ -36,8 +40,8 @@ import pytest
 from ray_tracing_shapely_optiland.imaging import D_LINE_UM, paraxial_summary, prescription_optic
 from ray_tracing_shapely_optiland.lens_design import Specification
 from ray_tracing_shapely_optiland.starting_points import (
-    DesignSweepSpec, GeneratedSet, GeneratedStart, design_job, domain_notes, generate, rows_of, spec_from_dict,
-    spec_to_dict, start_optic)
+    DesignSweepSpec, GeneratedSet, GeneratedStart, accepted_metrics, design_job, domain_notes, gate_for, generate,
+    rows_of, spec_from_dict, spec_to_dict, start_optic)
 
 BK7, F2 = ("N-BK7", "schott"), ("F2", "schott")
 SPEC = Specification("test", 100.0, 5.0, 3.0)
@@ -90,3 +94,28 @@ def test_the_sweep_spec_and_its_refusal():
     assert job.procedure.endswith(":design_job") and job.budget_s == spec.seconds["generated"]
     with pytest.raises(ValueError, match="unknown kind"):
         design_job({"kind": "other", "spec": spec_to_dict(SPEC)})
+
+
+def test_a_sweep_reads_the_light_a_lens_accepts_and_measures_published_lenses_in_batches():
+    from ray_tracing_shapely.analysis.plane_light import Gate
+    from ray_tracing_shapely_optiland.lens_radiometry import accepted_etendue
+
+    even = gate_for(SPEC)
+    assert even.radius_mm == pytest.approx(100.0 * math.tan(math.radians(3.0))) and even.sin_cone == 0.1
+    named = {"radius_mm": 4.0, "sin_cone": 0.08, "tilt_per_mm": -0.01, "n": 1.0}
+    assert gate_for(SPEC, {"gate": named}) == Gate(**named)
+    own = Gate(5.0, 0.09)
+    assert gate_for(Specification("g", 100.0, 5.0, 3.0, gate=own), {}) == own
+    m = accepted_metrics(_doublet(), even, 3.0)
+    a = accepted_etendue(_doublet(), even, half_field_deg=3.0, grid=31)
+    assert m["accepted_as_given"] == a.as_given and m["accepted_field_lens"] == a.field_lens
+    assert m["accepted_axis"] == a.shares[0] and 0.0 < m["accepted_telecentric"] <= 1.0
+    spec = DesignSweepSpec()
+    config = {"kind": "entries", "entries": ["no-such-lens", "nor-this"], "spec": spec_to_dict(SPEC), "accepted": {}}
+    (job,) = spec.jobs(config, None, "local_process")
+    assert job.budget_s == pytest.approx(10.0 + 2 * spec.entry_seconds)
+    out = design_job(config)
+    assert [r["id"] for r in out["rows"]] == ["no-such-lens", "nor-this"] and all(r["refused"] for r in out["rows"])
+    merged = spec.merge(config, [out])
+    assert merged["metrics"]["lenses"] == 2 and merged["metrics"]["refused"] == 2 and merged["data"] == out
+

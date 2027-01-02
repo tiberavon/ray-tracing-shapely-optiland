@@ -117,10 +117,22 @@ class Scene3D:
 
 @dataclass(eq=False)
 class Trace3D:
-    """A 3D trace (the block type ``trace_3d``): the solid scene, and every ray's path (`setup_trace.SetupTrace3D`)."""
+    """A 3D trace (the block type ``trace_3d``): the solid scene, and every ray's path (`setup_trace.SetupTrace3D`).
+
+    Attributes:
+        scene_3d: The solid scene; lit by an LED, its parts begin with the LED's dome, if it has one.
+        trace: Every ray's record.
+        led: The LED that lit it, in place of the scene's lights (`light_blocks.led_package`); None: its lights.
+        point, direction: Where the LED was and the way it shone (scene (a, b)); None without one.
+        max_bounces: The most surfaces a ray was let meet.
+    """
 
     scene_3d: Scene3D
     trace: Any
+    led: Any = None
+    point: Optional[Sequence[float]] = None
+    direction: Optional[Sequence[float]] = None
+    max_bounces: int = 40
 
     def __repr__(self) -> str:
         return f"Trace3D({len(self.trace.records)} rays, {self.trace.seconds:.1f} s)"
@@ -378,7 +390,7 @@ def _part(obj: Any, name: str, solid: str, length_mm: Optional[float], axes: Seq
 def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional[float],
            flat_lights: str = "disc") -> Scene3D:
     from ray_tracing_shapely.analysis import scene_file as sf  # noqa: PLC0415
-    from ray_tracing_shapely.optical_elements.generators import _is_light, _optics  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.generators import _is_light  # noqa: PLC0415
     from ray_tracing_shapely.optical_elements.sources import lamps_power  # noqa: PLC0415
     from ray_tracing_shapely.optical_elements.symmetry import scene_axes  # noqa: PLC0415
     if solid == "extrude":
@@ -415,8 +427,6 @@ def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional
             if min(abs(a.direction[0] * (y - a.point[1]) - a.direction[1] * (x - a.point[0])) for a in axes) > _SYMMETRY_TOL:
                 raise BlockTypeError(f"to_3d: {getattr(light, 'name', None) or 'a RoundLamp'!r} is off the axis: revolved, it "
                                      "would be a ring. Put it on the axis, or make the scene solid by extrude")
-    if not lights:
-        raise BlockTypeError("to_3d: the scene has no light")
     detectors = {o.name: o for o in scene.objs if getattr(o, "name", None) and hasattr(o, "get_hit_records")}
     for name, o in detectors.items():
         if _kind(o) == "RoundDetector":
@@ -424,6 +434,14 @@ def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional
     for o in scene.objs:
         if getattr(o, "absorbs", False) and not getattr(o, "name", None):
             raise BlockTypeError(f"to_3d: a {_kind(o)} that absorbs has no name: give it one")
+    parts = _parts_of(scene, solid, length_mm, axes)
+    return Scene3D(scene, solid, length_mm, float(power_w), parts, detectors, lights, flat_lights)
+
+
+def _parts_of(scene: Any, solid: str, length_mm: Optional[float], axes: Sequence[Any]) -> List[Dict[str, Any]]:
+    """Every optic of a 2D scene (no light, no detector) as an entry for `components_3d`, revolved about ``axes`` or
+    extruded by ``length_mm``: a stop's two blockers one ring, a holed mirror's two halves one sheet."""
+    from ray_tracing_shapely.optical_elements.generators import _optics  # noqa: PLC0415
     optics = [o for o in _optics(scene) if not hasattr(o, "get_hit_records")]
     twins: Dict[int, Any] = {}                            # a stop's two blockers, revolved: one ring, made once
     if solid == "revolve":
@@ -450,7 +468,7 @@ def _solid(scene: Any, solid: str, length_mm: Optional[float], power_w: Optional
             parts.append(_black_plate(obj, name, solid, length_mm, axes, twins[id(obj)]))
             continue
         parts.append(_part(obj, name, solid, length_mm, axes))
-    return Scene3D(scene, solid, length_mm, float(power_w), parts, detectors, lights, flat_lights)
+    return parts
 
 
 # --- its light -----------------------------------------------------------------------------------------------
@@ -747,25 +765,52 @@ def to_3d(scene: Any, solid: str, length: Optional[float] = None, power: Optiona
     return _solid(scene, solid, length, power, flat_lights)
 
 
-@block(inputs={"scene_3d": (SCENE_3D, "the solid scene, from to_3d"),
-               "rays": (INTEGER, f"how many rays the lights send, up to {MOST_RAYS}; more is slower and smoother"),
-               "max_bounces": (INTEGER, "the most surfaces a ray may meet"),
-               "seed": (INTEGER, "the start of the random numbers: the same seed, the same rays")},
-       outputs={"trace_3d": TRACE_3D})
-def trace_3d(scene_3d: Scene3D, rays: int = 10000, max_bounces: int = 40, seed: int = 1) -> Trace3D:
-    """The solid scene traced in 3D by Optiland, non-sequentially.
+def trace_3d(scene_3d: Scene3D, rays: int = 10000, max_bounces: int = 40, seed: int = 1, led: Any = None,
+             axis: Any = None) -> Trace3D:
+    """The solid scene traced in 3D by Optiland, non-sequentially: by its own lights, or by an LED's.
+
+    With ``led``, the LED (its dome a part, its chip's rays the light) shines from ``axis``'s point along it, in
+    place of the scene's lights; its trace is `light_blocks.trace_on_light`'s, ray for ray, when the scene has no
+    detector that absorbs. Its block is registered by `light_blocks`, which holds the LED's type.
 
     Raises:
-        BlockTypeError: A number of rays not from 1 to `MOST_RAYS`, or no bounce allowed.
+        BlockTypeError: A number of rays not from 1 to `MOST_RAYS`, or no bounce allowed; no light in the scene and
+            no LED; an LED with no axis, and a scene with none or several.
     """
+    from dataclasses import replace  # noqa: PLC0415
+
+    from ray_tracing_shapely.optical_elements.symmetry import scene_axes  # noqa: PLC0415
+
     from .compare_jobs import components_3d  # noqa: PLC0415
     from .setup_trace import trace_setup_3d  # noqa: PLC0415
     if not 1 <= rays <= MOST_RAYS:
         raise BlockTypeError(f"trace_3d: rays is from 1 to {MOST_RAYS}, got {rays}")
     if max_bounces < 1:
         raise BlockTypeError(f"trace_3d: max_bounces is at least 1, got {max_bounces}")
-    traced = trace_setup_3d(components_3d(scene_3d.parts), _light(scene_3d, rays, seed), max_depth=max_bounces, seed=seed)
-    return Trace3D(scene_3d, _stopped(scene_3d, traced))
+    point = direction = None
+    if led is None:
+        if axis is not None:
+            raise BlockTypeError("trace_3d: an axis places an LED: give the led too, or leave the axis out")
+        if not scene_3d.lights:
+            raise BlockTypeError("trace_3d: the scene has no light: put one in it, or give trace_3d an LED "
+                                 "(led_package) to light it")
+        light = _light(scene_3d, rays, seed)
+    else:
+        from .light_blocks import package_parts, placed_rays  # noqa: PLC0415
+        if axis is None:
+            axes = list(scene_axes(scene_3d.scene).values())
+            if len(axes) != 1:
+                raise BlockTypeError(f"trace_3d: where does the LED shine from? The scene has {len(axes) or 'no'} "
+                                     f"ax{'is' if len(axes) == 1 else 'es'}: wire the one it sits on as axis")
+            axis = axes[0]
+        point, direction = tuple(map(float, axis.point)), tuple(map(float, axis.direction))
+        taken = {p["name"] for p in scene_3d.parts}
+        dome = next(n for n in ("dome", "LED dome", "LED dome 2") if n not in taken)
+        package = package_parts(led, point, direction, dome)
+        light = placed_rays(led.rays(rays, seed), point, direction)
+        scene_3d = replace(scene_3d, parts=package + scene_3d.parts, power_w=float(light.power_w))
+    traced = trace_setup_3d(components_3d(scene_3d.parts), light, max_depth=max_bounces, seed=seed)
+    return Trace3D(scene_3d, _stopped(scene_3d, traced), led, point, direction, max_bounces)
 
 
 @block(inputs={"trace_3d": (TRACE_3D, "the 3D trace, from trace_3d"), "detector": (TEXT, "the detector's name")},
@@ -1139,6 +1184,7 @@ from .catalogue import catalogue_index  # noqa: E402  -- registers the catalogue
 from . import lens_blocks  # noqa: E402,F401  -- and the imaging lens's blocks
 from . import lens_general  # noqa: E402,F401  -- and the general lens blocks
 from . import lens_collection  # noqa: E402,F401  -- and the lens collection's block
+from . import light_blocks  # noqa: E402,F401  -- and the blocks of designing on the light
 
 __all__ = ["SCENE_3D", "Scene3D", "TRACE_3D", "Trace3D", "eye_exposure", "far_field", "irradiance_per_watt",
            "catalogue_index", "light_by_face_3d", "reading_3d", "spot_3d", "to_3d", "trace_3d", "view_3d"]

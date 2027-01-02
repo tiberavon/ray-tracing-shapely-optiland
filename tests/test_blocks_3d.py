@@ -214,7 +214,6 @@ MIRROR = {"object": {"type": "Mirror", "p1": {"x": 5, "y": 2}, "p2": {"x": 8, "y
 @pytest.mark.parametrize("entries, inputs, says", [
     ([BEAM, MIRROR], {"solid": "revolve"}, "'side' cannot be revolved about axis"),
     ([BEAM, BLOCKER], {"solid": "revolve"}, "'stop' cannot be revolved about axis"),
-    ([SCREEN], {"solid": "revolve"}, "the scene has no light"),
     ([BEAM], {"solid": "extrude"}, "extrude needs a length"),
     ([BEAM], {"solid": "revolve", "length": "1 mm"}, "a length is for extrude"),
     ([BEAM], {"solid": "revolve", "power": "0 W"}, "the power must be positive"),

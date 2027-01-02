@@ -94,6 +94,23 @@ def test_per_ray_flux_survives_and_sums_to_the_file(rayfile):
     assert np.allclose(birth[1::2] / birth[0::2], 3.0)
 
 
+
+def test_a_file_in_lumens_traces_in_watts_by_its_spectrum(tmp_path):
+    """Optiland's lumens_to_watts with the file's spectrum, as a spec in lumens; the weights kept."""
+    from optiland.nonsequential.units import lumens_to_watts
+
+    pos, dirs = _lambertian(N)
+    flux = np.where(np.arange(N) % 2 == 0, 1.0, 3.0) * (187.0 / (2.0 * N))
+    red = [(570.0, 0.1), (620.0, 1.0), (680.0, 0.1)]
+    lm = read_rayfile(write_tm25(tmp_path / "lm.TM25RAY", pos, dirs, flux, spectrum_nm=red, flux_unit="lm"))
+    assert lm.flux_unit == "lm"
+    watts = lumens_to_watts(187.0, Spectrum(np.array([0.57, 0.62, 0.68]), np.array([0.1, 1.0, 0.1])))
+    src = add_rayfile_source_3d(NSQScene(), "led", lm, (0.0, 0.0), 0.0)
+    assert src.total_flux == pytest.approx(watts, rel=1e-6) and src.total_flux_lumens == pytest.approx(187.0)
+    recs = _trace([lambda sc: add_rayfile_source_3d(sc, "led", lm, (0.0, 0.0), 0.0)], N)
+    birth = np.array([r.flux[0] for r in recs])
+    assert birth.sum() == pytest.approx(watts, rel=1e-6) and np.allclose(birth[1::2] / birth[0::2], 3.0)
+
 def test_wavelengths_come_from_the_files_spectrum_or_the_override(rayfile):
     from ray_tracing_shapely_optiland.sources import RayfileSource, rayfile_frame
 

@@ -174,7 +174,10 @@ class RayfileSource(ExtendedSource):
     sample). A run asking for more rays than the file holds reuses them.
 
     Each ray's flux is its share of the file's flux, scaled to the source's
-    ``total_flux`` (the file's own by default), so per-ray weights survive.
+    ``total_flux`` in watts (the file's own by default), so per-ray weights
+    survive. A file in lumens is converted to watts by Optiland's
+    ``lumens_to_watts`` with the spectrum the rays are drawn from, as a
+    source spec in lumens is; ``total_flux_lumens`` keeps the lumens.
     Wavelengths are drawn from the file's spectrum, or ``wavelength_um``.
     """
 
@@ -189,7 +192,15 @@ class RayfileSource(ExtendedSource):
         else:
             raise ValueError("the rayfile has no spectrum: give wavelength_um")
         extent = np.ptp(rayfile.positions[:, :2], axis=0)
-        super().__init__(cs, spectrum, total_flux=float(rayfile.total_flux if total_flux is None else total_flux),
+        self.total_flux_lumens = rayfile.total_flux if rayfile.flux_unit == "lm" else None
+        if total_flux is None:
+            total_flux = rayfile.total_flux
+            if rayfile.flux_unit == "lm":
+                from optiland.nonsequential.units import lumens_to_watts  # noqa: PLC0415
+                total_flux = lumens_to_watts(rayfile.total_flux, spectrum)
+            elif rayfile.flux_unit != "W":
+                raise ValueError(f"a rayfile in {rayfile.flux_unit!r}: give total_flux in W")
+        super().__init__(cs, spectrum, total_flux=float(total_flux),
                          width=float(max(extent[0], 1e-9)), height=float(max(extent[1], 1e-9)),
                          half_angle_deg=90.0, medium=medium)
         self.rayfile = rayfile

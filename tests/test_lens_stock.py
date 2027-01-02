@@ -20,7 +20,7 @@ lens_stock
 Made-up parts (no supplier's catalogue) and a made-up two-element lens: the prescription built from parts and read
 back, a supplier's glass name through its alias, an element's focal length against the core's, a part fitted,
 the optimisation lowering the wavefront with the focal length held, the substitution loop ending with every element
-a part, and the refusals.
+a part, the refusals, and the air kept out to the parts' rims.
 """
 import math
 import warnings
@@ -138,3 +138,15 @@ def test_the_rays_against_each_parts_clear_aperture():
                                            40.0)], epd=6.0, field_angles_deg=[0.0, 3.0], wavelengths_um=FdC)
     over = aperture_excess(small, 0.9)
     assert over[0]["clear_semi"] == pytest.approx(1.8) and over[0]["excess"] > 1.0
+
+
+def test_the_air_is_kept_out_to_the_rims_not_only_on_the_axis():
+    from ray_tracing_shapely_optiland.lens_stock import air_clearance
+    # two plano-concave parts, their hollow faces turned to each other 0.3 mm apart on the axis: their rims cross
+    d = stock_optic([Stop(5.0), Placed(PCV, 0.3), Placed(PCV.flipped(), 40.0)], epd=6.0,
+                    field_angles_deg=[0.0, 3.0], wavelengths_um=FdC)
+    before = {c["surface"]: c for c in air_clearance(d)}
+    k = d.elements[0].last
+    assert before[k]["air"] < 0 and before[k]["semi"] == pytest.approx(12.7)
+    out = optimise(d, fields=(0.0, 1.0), vary_curvatures=False, fixed_air=(1,), max_nfev=10)
+    assert all(c["air"] >= 0.2 - 1e-9 for c in out["rim_air"])

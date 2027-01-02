@@ -278,14 +278,13 @@ def trace_3d_job(inputs: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
 def slice_of(source: Mapping[str, Any]) -> Tuple[Any, Any]:
     """A ``rayfile`` source spec's file (checked against its digest) and its slice, as the spec
     recorded it. The spec's ``rayfile.path`` must be absolute: a job may run anywhere."""
-    from ray_tracing_shapely.optical_elements.sources import slice_rayfile  # noqa: PLC0415
-    from ray_tracing_shapely.optical_elements.sources.source_spec import spec_rayfile  # noqa: PLC0415
+    from ray_tracing_shapely.optical_elements.sources.source_spec import (spec_rayfile, spec_slice,  # noqa: PLC0415
+                                                                          validate_source_spec)
 
     if "slice" not in source:
         raise ValueError(f"source {source.get('name')!r} has no slice: write it with the slicing flow")
     rayfile = spec_rayfile(source)
-    slc = slice_rayfile(rayfile, tuple(source["position"][:2]), float(source["direction_deg"]),
-                        max_offset_mm=float(source["slice"]["max_offset_mm"]), roll_deg=float(source["roll_deg"]))
+    slc = spec_slice(validate_source_spec(source), rayfile, float(source["slice"]["max_offset_mm"]))
     return rayfile, slc
 
 

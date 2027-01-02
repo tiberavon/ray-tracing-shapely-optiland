@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ray-tracing-shapely-optiland"
-version = "0.2.1"
+version = "0.2.2"
 description = "3D verification of ray_tracing_shapely nonimaging-optics designs via Optiland's non-sequential ray tracer -- scene assembly, notebook-embedded visualization, and ray/run persistence"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -63,7 +63,9 @@ dependencies = [
     # (the lens record, bricks, steps, rule lenses), the blocks and flows.sweep.
     # 0.7.1: the wave coefficients take the wavelength in µm (wavelength_um),
     # the lens record's format 2 (formula glasses, citation), the collection.
-    "ray-tracing-shapely[radiometry,flows]>=0.7.1",
+    # 0.7.2: placement_shift, measured_field_3d and the Zemax reader, which the
+    # LED and field code (rayfile_led, segments_3d) calls.
+    "ray-tracing-shapely[radiometry,flows]>=0.7.2",
     # 0.7.1: 0.7.0's self-intersection threshold let a ray re-hit the surface it
     # had just left; 0.7.1 fixes it. geometry.PolygonPlaneGeometry follows
     # either plane-intersection signature.

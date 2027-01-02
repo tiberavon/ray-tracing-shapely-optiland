@@ -128,8 +128,10 @@ class QualityTarget:
 
 @dataclass(frozen=True)
 class Specification:
-    """What a lens must do: focal length, F-number, half field, wavelengths, and optionally its length and the
-    image quality it must give (`QualityTarget`s)."""
+    """What a lens must do: focal length, F-number, half field, wavelengths, and optionally its length, the
+    image quality it must give (`QualityTarget`s) and the light it receives (``gate``: a core
+    `analysis.plane_light.Gate`, the light a nonimaging optic hands over at the image plane, the lens held
+    backwards; `C-LIGHT-04`)."""
 
     name: str
     focal_length: float
@@ -139,10 +141,18 @@ class Specification:
     primary_um: float = D_LINE_UM
     total_track: Optional[float] = None
     quality: Tuple[QualityTarget, ...] = ()
+    gate: Optional[Any] = None
 
     @property
     def epd(self) -> float:
         return self.focal_length / self.f_number
+
+
+def specification_from_gate(name: str, gate: Any, beam_half_angle_deg: float, **kwargs: Any) -> Specification:
+    """The lens a gate asks for, held backwards (the target at infinity its object, the gate its image): F-number
+    1 / (2 n sin θ), half field β, focal length R / tan β (`C-LIGHT-04`); ``kwargs`` the other fields."""
+    return Specification(name, gate.focal_length(beam_half_angle_deg), gate.f_number, float(beam_half_angle_deg),
+                         gate=gate, **kwargs)
 
 
 # --- 1. construction ----------------------------------------------------------------------------------------
@@ -874,4 +884,5 @@ __all__ = ["Construction", "DesignReport", "EDGES", "MIN_EDGE_AIR", "MIN_EDGE_GL
            "OPERAND_CATEGORIES", "distortion_percent", "finish_report", "least_edges", "merit_by_categories",
            "optimise_rms", "surface_listing",
            "real_semi_diameters", "relative_illumination", "rms_spot", "seidel_resolve", "semi_diameters",
-           "separation_for", "set_real_semi_diameters", "solve_layout", "solve_two_doublets", "thicken"]
+           "separation_for", "set_real_semi_diameters", "solve_layout", "solve_two_doublets", "specification_from_gate",
+           "thicken"]

@@ -43,6 +43,17 @@ angles) with clear apertures ``radii``, one per surface:
   (the exit pupil's projected solid angle in direction cosines, its rays cut
   by the apertures), and cos⁴θ·V_θ; and the 3D trace's transmission on the
   axis.
+- `accepted_etendue(optic, gate)`: the share of a gate's étendue the lens
+  accepts (`C-LIGHT-05`). The lens is held backwards: its image is the gate
+  of a nonimaging optic (a Köhler integrator's, a cup's mouth), its object
+  the target at infinity. At each gate height a grid of real rays over the
+  pupil draws the lens's cone in direction cosines (L, M), each cell weighted
+  by the Jacobian of the pupil-to-(L, M) map; the share is the area of that
+  cone inside the gate's disc of radius n sin θ (centred on the gate's tilt
+  × height, reversed into the lens's frame), over π (n sin θ)². The gate's
+  share is the average over its area. A telecentric reading, the gate's own,
+  and the best a field lens could give (the best tilt of the gate's cones)
+  are returned together.
 
 The stop's entry in ``radii`` is its opening, and it is what passes: to stop
 the lens down, scale that entry with the F-number (and the entrance pupil,
@@ -63,14 +74,16 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import replace
-from typing import Any, Dict, List, Optional, Sequence
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from ray_tracing_shapely.optical_elements.imaging.radiometry import area_jacobian, cos4, illumination_from_power
 from ray_tracing_shapely_optiland.lens_vignetting import WIDE, _widened, with_apertures
 
-__all__ = ["chief_ray_heights", "covering_beam", "power_3d", "pupil_area_share", "relative_illumination_routes"]
+__all__ = ["AcceptedEtendue", "accepted_etendue", "chief_ray_heights", "covering_beam", "power_3d", "pupil_area_share",
+           "relative_illumination_routes"]
 
 
 def _np(x: Any) -> np.ndarray:
@@ -280,3 +293,110 @@ def _optiland_ri(optic: Any, angles: Sequence[float], top: float, num_pupil: int
     e, _ = ri._irradiance(be.array([v / top for v in angles]), float(optic.primary_wavelength))
     got = _np(e)
     return [float(x / got[0]) for x in got]
+
+
+# --- the share of a gate's étendue a lens accepts (C-LIGHT-05) ---------------------------------------------------
+
+#: Gate heights read, as fractions of the half field.
+GATE_FRACTIONS = (0.0, 0.5, 0.7, 0.85, 1.0)
+
+
+@dataclass(frozen=True)
+class AcceptedEtendue:
+    """The share of a gate's étendue a lens accepts (`accepted_etendue`).
+
+    Attributes:
+        as_given: The gate's own tilt.
+        telecentric: The gate's cones parallel to the axis.
+        field_lens: The best tilt (the gate's cones turned by an ideal field lens made for this lens).
+        field_lens_tilt_per_mm: That tilt, radial direction cosine per mm of gate height, in the gate's frame.
+        edge_over_centre: The telecentric share at the gate's edge over its centre.
+        heights_mm: The gate heights read.
+        shares: The share at each height, as given.
+        lens_cone: The lens's cone area at each height over the gate's (how much it takes, wherever it points).
+    """
+
+    as_given: float
+    telecentric: float
+    field_lens: float
+    field_lens_tilt_per_mm: float
+    edge_over_centre: float
+    heights_mm: Tuple[float, ...]
+    shares: Tuple[float, ...]
+    lens_cone: Tuple[float, ...]
+
+
+def _lens_cone(optic: Any, angle_deg: float, top: float, wavelength_um: float, grid: int,
+               radii: Optional[Sequence[float]]):
+    g = np.linspace(-1.0, 1.0, grid)
+    X, Y = np.meshgrid(g, g, indexing="ij")
+    r = optic.trace_generic(np.zeros(grid * grid), np.full(grid * grid, angle_deg / top), X.ravel(), Y.ravel(),
+                            wavelength_um)
+    L, M, y = (_np(q).reshape(grid, grid) for q in (r.L, r.M, r.y))
+    ok = (X ** 2 + Y ** 2 <= 1.0) & np.isfinite(L) & np.isfinite(M)
+    if radii is not None:
+        s = optic.surfaces
+        sx = np.asarray(_np(s.x)).reshape(s.num_surfaces, -1)
+        sy = np.asarray(_np(s.y)).reshape(s.num_surfaces, -1)
+        for k, a in enumerate(radii, start=1):
+            if a:
+                ok &= (np.hypot(sx[k], sy[k]) <= a * (1 + 1e-9)).reshape(grid, grid)
+    d = g[1] - g[0]
+    J = np.abs(np.gradient(L, d, axis=0) * np.gradient(M, d, axis=1)
+               - np.gradient(L, d, axis=1) * np.gradient(M, d, axis=0)) * d * d
+    ok &= np.isfinite(J)
+    return L, M, ok, J, float(y[grid // 2, grid // 2])
+
+
+def accepted_etendue(optic: Any, gate: Any, *, half_field_deg: Optional[float] = None,
+                     fractions: Sequence[float] = GATE_FRACTIONS, grid: int = 41,
+                     wavelength_um: Optional[float] = None, radii: Optional[Sequence[float]] = None,
+                     tilts: int = 81) -> AcceptedEtendue:
+    """The share of ``gate``'s étendue (a core `Gate`) that ``optic`` accepts (the module docstring).
+
+    Args:
+        optic: An Optiland lens, object at infinity, fields as angles; its image is the gate.
+        gate: The gate: its cone's n sin θ and its tilt are used; its heights are the lens's chief-ray heights
+            at ``fractions`` of ``half_field_deg`` (default the lens's largest field).
+        grid: Rays across the pupil (``grid`` × ``grid``).
+        radii: Clear radii, one per surface, to cut the rays (vignetting); none by default.
+        tilts: Tilts tried for the field-lens reading, the gate's edge cone centre from −0.4 to 0.4.
+
+    Raises:
+        ValueError: an object at a finite distance, a grid under 11, or not one radius per surface.
+    """
+    top = _top_deg(optic)
+    if grid < 11:
+        raise ValueError(f"the grid needs at least 11 rays across, got {grid}")
+    if radii is not None:
+        _check_radii(optic, radii)
+    hf = top if half_field_deg is None else float(half_field_deg)
+    w = float(optic.primary_wavelength) if wavelength_um is None else float(wavelength_um)
+    cones = [_lens_cone(optic, f * hf, top, w, grid, radii) for f in fractions]
+    h = np.array([c[4] for c in cones])
+    s = float(gate.sin_cone) / float(gate.n)
+    disc = math.pi * s * s
+    edge = float(np.abs(h).max()) or 1.0
+    fine = np.linspace(0.0, float(np.abs(h).max()), 200)
+
+    def taken(tilt: float):
+        # the gate's cone centre, tilt x height in the gate's frame, is -tilt x y in the lens's (held backwards)
+        t = []
+        for (L, M, ok, J, y) in cones:
+            inside = ok & (L ** 2 + (M + tilt * y / gate.n) ** 2 <= s * s)
+            t.append(float(J[inside].sum() / disc))
+        order = np.argsort(np.abs(h))
+        if fine[-1] == 0.0:
+            return t[0], t, 1.0
+        avg = float((np.interp(fine, np.abs(h)[order], np.array(t)[order]) * fine).sum() / fine.sum())
+        return avg, t, t[int(np.argmax(np.abs(h)))] / max(t[int(np.argmin(np.abs(h)))], 1e-12)
+
+    given, shares, _ = taken(float(gate.tilt_per_mm))
+    tele, _, ratio = taken(0.0)
+    best = max(((taken(k / edge)[0], k / edge) for k in np.linspace(-0.4, 0.4, tilts)), key=lambda v: v[0])
+    lens_cone = tuple(float(J[ok].sum() / disc) for (L, M, ok, J, y) in cones)
+    return AcceptedEtendue(as_given=given, telecentric=tele, field_lens=max(best[0], given, tele),
+                           field_lens_tilt_per_mm=best[1] if best[0] >= max(given, tele) else
+                           (float(gate.tilt_per_mm) if given >= tele else 0.0),
+                           edge_over_centre=ratio, heights_mm=tuple(float(v) for v in h),
+                           shares=tuple(shares), lens_cone=lens_cone)

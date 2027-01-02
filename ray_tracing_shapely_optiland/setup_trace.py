@@ -25,6 +25,11 @@ a revolved or extruded solid, a revolved mirror sheet) and measures what arrives
   where they are in the 2D scene; every ray's record (``split_rays``).
 - ``delivered_3d(trace, centre, axis_deg, width_mm, shape)``: the power of the rays that left the parts and
   cross the receiver or the target (``common_setups.delivered`` on ``exit_rays_3d``), with its noise.
+- ``spot_profile_3d(trace, centre, axis_deg, radius_mm)``: the same crossing as a profile (rings of equal
+  area, the share inside any radius, the light merit's unevenness: ``common_setups.spot_profile``).
+- ``segments_3d(trace, until_mm)``: every straight piece of every ray, inside the parts too, with the power it
+  carries, the light that left carried on to the plane ``until_mm`` along the axis: what the core's measured
+  field in 3D (``analysis.measured_field_3d``) takes.
 - ``render_setup_3d(trace, ...)``: the parts and some of their rays, from four sides (``show_views``); rays
   that arrive drawn in one colour, the rest in grey.
 
@@ -41,7 +46,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ray_tracing_shapely.analysis.common_setups import Delivered, RaySet, delivered
+from ray_tracing_shapely.analysis.common_setups import Delivered, RaySet, SpotProfile, delivered, spot_profile
 
 from .events import DETECTOR, ESCAPED, RayRecord, split_rays
 
@@ -149,6 +154,56 @@ def delivered_3d(trace: SetupTrace3D, centre: Sequence[float], axis_deg: float, 
     p, d, f = _exits(trace.records)
     return delivered(p, d, f, centre, axis_deg, width_mm, shape=shape, dim=3, of_w=trace.rays.power_w,
                      rays=trace.rays.n_rays, where=where, within_deg=within_deg)
+
+
+def spot_profile_3d(trace: SetupTrace3D, centre: Sequence[float], axis_deg: float, radius_mm: float, *,
+                    rings: Optional[int] = None, radii: Sequence[float] = ()) -> SpotProfile:
+    """The light that left the parts across a disc of ``radius_mm`` at ``centre`` (scene (a, b)), square to
+    ``axis_deg``, as a profile (core `spot_profile`): its share equals `delivered_3d`'s fraction on a disc of twice
+    the radius, and its rings and unevenness are `LightMerit`'s, out of the ray set's power."""
+    p, d, f = _exits(trace.records)
+    return spot_profile(p, d, f, centre, axis_deg, radius_mm, rings=rings, radii=radii, of_w=trace.rays.power_w,
+                        rays=trace.rays.n_rays)
+
+
+def segments_3d(trace: SetupTrace3D, until_mm: float, *, axis: Sequence[float] = (0.0, 0.0)
+                ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every straight piece of every ray of a trace, with the power it carries, in a frame whose third
+    coordinate is the scene's axis b (the world's z) and whose origin is the scene point ``axis`` (a, b): the
+    measured field's input (``measured_field_3d.track_sums_rz``, the axis of revolution the third coordinate).
+
+    The piece from event k - 1 to event k carries ``flux[k]`` (what the ray carries into event k). The light that
+    left the parts goes on from its last event along its last direction: up to the plane ``b = until_mm`` if it
+    rises, else ``until_mm`` mm on. A ray absorbed ends where it is absorbed.
+
+    Returns:
+        (p0, p1, power): (k, 3), (k, 3), (k,).
+    """
+    shift = np.array([float(axis[0]), 0.0, float(axis[1])])
+    p0, p1, w = [], [], []
+    for r in trace.records:
+        pts = np.asarray(r.points, float) - shift
+        if len(pts) < 2:
+            continue
+        flux = np.asarray(r.flux, float)
+        left = r.end in (ESCAPED, DETECTOR)
+        inner = len(pts) - 1 if not left else len(pts) - 2
+        if inner > 0:
+            p0.append(pts[:inner])
+            p1.append(pts[1:inner + 1])
+            w.append(flux[1:inner + 1])
+        if left:
+            a, d = pts[-2], np.asarray(r.directions[-1], float)
+            ell = (until_mm - shift[2] - a[2]) / d[2] if d[2] > 0.0 else until_mm
+            if ell > 0.0:
+                p0.append(a[None])
+                p1.append((a + ell * d)[None])
+                w.append(flux[-1:])
+    if not p0:
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0)
+    a, b, f = np.concatenate(p0), np.concatenate(p1), np.concatenate(w)
+    keep = np.any(a != b, axis=1)
+    return a[keep], b[keep], f[keep]
 
 
 def _receiver_frame(centre: Sequence[float], axis_deg: float):
@@ -437,4 +492,5 @@ def _cut(points: np.ndarray, radius: float) -> np.ndarray:
 
 
 __all__ = ["SetupTrace3D", "arrivals_3d", "arriving", "crossings_3d", "delivered_3d", "exit_rays_3d", "eye_exposure_3d",
-           "pupil_images_3d", "render_setup_3d", "trace_setup_3d", "tube_arriving", "tube_crossings_3d"]
+           "pupil_images_3d", "render_setup_3d", "segments_3d", "spot_profile_3d", "trace_setup_3d", "tube_arriving",
+           "tube_crossings_3d"]

@@ -40,7 +40,9 @@ steps; this module builds the lens and runs the procedure on it:
   ``min_air``, the image distance among them) and the curvatures of the custom
   elements' curved faces (a plano face stays plano, so a plano part can still
   replace it); optionally the focal length held and the image space
-  telecentric.
+  telecentric. Every air space keeps ``min_air`` at every height out to its
+  faces' rims, not only on the axis (`air_clearance`): a hard limit, held in
+  the solve and, where the solve ends short of it, by widening the air.
 - `substitute(design, parts, ...)`: §15.1's loop. The strongest custom element
   is replaced by its nearest part (of its sign, shape class and, by default,
   glass; turned the way its shape factor asks), the rest re-optimised, and so on until none is
@@ -380,6 +382,48 @@ def aperture_excess(design: StockDesign, clear_fraction: float = 0.9, **kwargs: 
     return out
 
 
+def _semis(design: StockDesign, heights: np.ndarray) -> Dict[int, float]:
+    """Each element's faces' semi-diameter: a part's half diameter, a custom element's real rays' largest height."""
+    out: Dict[int, float] = {}
+    for e in design.elements:
+        faces = range(e.first, e.last + 1)
+        if e.part is not None and e.part.diameter is not None:
+            semi = 0.5 * float(e.part.diameter)
+        else:
+            semi = float(np.nanmax([heights[k] for k in faces])) if np.any(np.isfinite(heights[e.first:e.last + 1])) \
+                else math.nan
+        for k in faces:
+            out[k] = semi
+    return out
+
+
+def air_clearance(design: StockDesign, samples: int = 33, heights: Optional[np.ndarray] = None,
+                  **kwargs: Any) -> List[Dict[str, Any]]:
+    """Each air space but the image distance: the least air across it at any height out to the smaller rim of its
+    two faces, and where. A part's rim is its half diameter, a custom element's its real rays' largest height
+    (`ray_heights`, ``kwargs``; or ``heights``, measured before), a stop's that of the face across the air. Air of t on the axis is
+    t + sag(next face) − sag(face) at each height; nan where a face cannot reach the rim.
+
+    Returns:
+        ``[{"surface", "air", "height", "semi"}]``, one per air space with a rim to measure to.
+    """
+    o = design.optic
+    semi = _semis(design, ray_heights(o, **kwargs) if heights is None else heights)
+    out = []
+    for k in design.air[:-1]:
+        rims = [semi[j] for j in (k, k + 1) if j in semi and math.isfinite(semi[j])]
+        if not rims:
+            continue
+        r = np.linspace(0.0, min(rims), samples)
+        with np.errstate(invalid="ignore"):
+            air = (_thickness(o, k) + np.asarray(o.surfaces[k + 1].geometry.sag(0.0, r), dtype=float)
+                   - np.asarray(o.surfaces[k].geometry.sag(0.0, r), dtype=float))
+        i = int(np.argmin(np.where(np.isfinite(air), air, -np.inf)))
+        out.append({"surface": k, "air": float(air[i]) if np.all(np.isfinite(air)) else math.nan,
+                    "height": float(r[i]), "semi": float(min(rims))})
+    return out
+
+
 def telecentricity_deg(optic: Any, Hy: float = 1.0) -> float:
     """The real chief ray's angle to the axis in image space at field ``Hy``, degrees, signed (0: telecentric)."""
     w = float(optic.primary_wavelength)
@@ -410,7 +454,7 @@ def optimise(design: StockDesign, *, fields: Sequence[float] = (0.0, 0.7, 1.0), 
              = None, focal_length_weight: float = 100.0, telecentric: bool = False, telecentric_weight: float = 1.0,
              vary_air: bool = True, vary_curvatures: bool = True, image_distance: bool = True,
              fixed_air: Sequence[int] = (), min_air: float = 0.2, max_air: float = 500.0, min_radius: float = 5.0,
-             clear_fraction: Optional[float] = None, aperture_weight: float = 10.0,
+             clear_fraction: Optional[float] = None, aperture_weight: float = 10.0, rim_weight: float = 100.0,
              num_rays: int = 16, max_nfev: int = 200) -> Dict[str, Any]:
     """Least squares on the RMS wavefront over ``fields`` and every wavelength (scipy's bounded trust region).
 
@@ -420,9 +464,15 @@ def optimise(design: StockDesign, *, fields: Sequence[float] = (0.0, 0.7, 1.0), 
     telecentricity (the chief ray at full field, in degrees × weight) and, with ``clear_fraction``, every part's
     clear aperture (the real rays' excess over it, mm × ``aperture_weight``; `aperture_excess`). The lens is left at the solution.
 
+    Always held, a hard limit: every air space keeps ``min_air`` at every height out to its faces' rims
+    (`air_clearance`), not only on the axis. The solve holds it as a residual (mm short × ``rim_weight``; a
+    custom element's rim at its rays' height at the start, measured again after the solve); an air
+    space the solve leaves short is widened by what it lacks (the air at every height grows with it), and named
+    in ``"widened"``. One held in ``fixed_air`` is not widened: it is reported, with a warning.
+
     Returns:
         ``{"rms_before", "rms_after"`` (`rms_summary` mean), ``"max_after", "focal_length", "variables",
-        "evaluations", "seconds", "status"}``.
+        "evaluations", "seconds", "status", "rim_air"`` (`air_clearance`), ``"widened"}``.
 
     Raises:
         ValueError: nothing to vary.
@@ -455,6 +505,8 @@ def optimise(design: StockDesign, *, fields: Sequence[float] = (0.0, 0.7, 1.0), 
                 r.append(math.nan)
         if clear_fraction is not None:
             r += [aperture_weight * x["excess"] for x in aperture_excess(design, clear_fraction, fields=(-1.0, 1.0))]
+        r += [rim_weight * max(0.0, min_air - c["air"]) if math.isfinite(c["air"]) else math.nan
+              for c in air_clearance(design, heights=heights)]
         a = np.asarray(r, dtype=float)
         return np.where(np.isfinite(a), a, 10.0)
 
@@ -462,18 +514,39 @@ def optimise(design: StockDesign, *, fields: Sequence[float] = (0.0, 0.7, 1.0), 
     lo = np.array([min_air if v[0] == "t" else -1.0 / min_radius for v in var])
     hi = np.array([max_air if v[0] == "t" else 1.0 / min_radius for v in var])
     x0 = np.clip(x0, lo + 1e-12, hi - 1e-12)
+    heights = ray_heights(o)                            # the custom rims held during the solve
     before = rms_summary(o, fields, num_rays=num_rays)["mean"]
     t0 = time.perf_counter()
     res = least_squares(residuals, x0, bounds=(lo, hi), method="trf", x_scale="jac", diff_step=1e-5,
                         max_nfev=max_nfev)
-    residuals(res.x)
+    x = np.array(res.x, dtype=float)
+    residuals(x)
+    widened: List[Dict[str, Any]] = []
+    for _ in range(5):          # the solve may end short of the air: widen it (a custom rim moves with the rays)
+        grew = False
+        for c in air_clearance(design):
+            short = min_air - c["air"] if math.isfinite(c["air"]) else math.nan
+            if short > 1e-9 and ("t", c["surface"]) in var:
+                j = var.index(("t", c["surface"]))
+                x[j] += short
+                put(var[j], x[j])
+                widened.append({"surface": c["surface"], "by": float(short)})
+                grew = True
+        if not grew:
+            break
+    rim_air = air_clearance(design)
+    if any(not c["air"] >= min_air - 1e-9 for c in rim_air):
+        import warnings  # noqa: PLC0415
+        warnings.warn(f"air spaces held fixed, or with a face that cannot reach its rim, keep less than {min_air} "
+                      f"mm of air: {[c for c in rim_air if not c['air'] >= min_air - 1e-9]}", stacklevel=2)
     after = rms_summary(o, fields, num_rays=num_rays)
     return {"rms_before": before, "rms_after": after["mean"], "max_after": after["max"],
             "focal_length": focal_length(o),
             "variables": [{"kind": "air" if v[0] == "t" else "radius", "surface": v[1],
-                           "value": float(x) if v[0] == "t" else (1.0 / float(x) if x != 0 else math.inf)}
-                          for v, x in zip(var, res.x)],
-            "evaluations": int(res.nfev), "seconds": time.perf_counter() - t0, "status": int(res.status)}
+                           "value": float(xx) if v[0] == "t" else (1.0 / float(xx) if xx != 0 else math.inf)}
+                          for v, xx in zip(var, x)],
+            "evaluations": int(res.nfev), "seconds": time.perf_counter() - t0, "status": int(res.status),
+            "rim_air": rim_air, "widened": widened}
 
 
 # --- the substitution loop --------------------------------------------------------------------------------
@@ -562,6 +635,6 @@ def _clear_diameter(design: StockDesign, i: int) -> float:
     return float(max(2 * (abs(y[k]) + abs(yb[k])) for k in range(e.first, e.last + 1)))
 
 
-__all__: List[str] = ["Custom", "Element", "GLASS_ALIASES", "Placed", "Stop", "StockDesign", "element_focal_length",
+__all__: List[str] = ["Custom", "Element", "GLASS_ALIASES", "Placed", "Stop", "StockDesign", "air_clearance", "element_focal_length",
                       "element_radii", "fit_part", "focal_length", "index_of", "optimise", "rms_summary", "aperture_excess", "ray_heights",
                       "stock_material", "stock_optic", "substitute", "telecentricity_deg", "wavefront_rms"]

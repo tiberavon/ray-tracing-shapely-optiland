@@ -48,6 +48,25 @@ traced, and returned.
     glass (`bare_glass`); rough faces as Harvey-Shack scatter (`harvey_face`).
   - Static 3D pictures rendered off-screen: a scene from four sides, faces coloured by height, rays by angle
     (`show_views`); an inline Jupyter viewer.
+- **Designing a nonimaging optic on the light.** A nonimaging optic and the lens after it are judged on the light
+  that is there: the LED's own rays traced through the real parts in 3D, read where the light is wanted.
+  - `nonimaging_on_light`: any 2D design (a TIR cup, an RR lens, an RXI) revolved and traced in 3D with its LED, a
+    chip under its dome (`DomedChip`) or a maker's rayfile placed by its apparent source (`rayfile_led.RayfileLed`),
+    scored by the light merit with its standard error and shaped on it (`NonimagingOnLight`), never ending worse
+    than its start; a trial that cannot be built is refused. Searches run as stored sweeps, and a search's
+    configuration can name a rayfile as its LED (`source_from`). The design can be shaped through lenses placed after
+    it, and the chain traced with the lenses as solids.
+  - The field along the chain measured in 3D (`setup_trace.segments_3d` with the core's `measured_field_3d`), run as
+    a sweep.
+  - Blocks for the graph editor (`light_blocks`): the LED (`led_package`, `rayfile_led`), where the light is wanted
+    (`light_task`), the 3D trace (`trace_on_light`), its readings (`light_reading`, `light_by_face`, `plane_light`,
+    `accepted_light`), the route with the étendue limit first (`route`), a TIR cup by its free proportions
+    (`tir_cup_free`), and the long steps (`field_on_light`, `design_on_light`, `lenses_on_light`) sent to workers and
+    stored, read back the next time (`light_jobs`). `trace_3d` lit by an LED is the same trace, ray for ray.
+  - The light recipe (`light_recipe`, a flow): the source, the task with its étendue limit, the route, the design
+    read in 3D and shaped on the light, lenses designed in turn, the field and claims, each decision on record with
+    the design it made.
+  - A rayfile in lumens traced in watts (`RayfileSource`), converted by the spectrum it is traced with.
 - **Sweeps.** A revolved scene traced over many configurations in seeded chunks, locally or on Modal
   (`RevolvedSweepSpec`). An interrupted sweep resumes from its finished chunks with the same result.
 - **Imaging lenses** (`imaging`, `lens_*`), with the core's `optical_elements.imaging` algebra, following Sasián's
@@ -62,6 +81,10 @@ traced, and returned.
     stored sweeps;
   - a lens's operating point (`lens_operating`: through-focus MTF, best focus, stopped down, used conjugates) and its
     relative illumination by four routes, the 3D trace among them (`lens_radiometry`);
+  - the light a nonimaging optic hands over, as a lens's job: a gate as a specification
+    (`lens_design.specification_from_gate`), the share of the gate's light a lens accepts, telecentric and with
+    the best field lens (`lens_radiometry.accepted_etendue`), and conic lenses shaped on that light, not on
+    sharpness, over every zoom position (`light_lenses`);
   - vignetting from the clear apertures (`lens_vignetting`); the lens as a 2D section (`lens_section`), revolved and
     traced in 3D, or traced in 2D into an agent context of its own, its faces named as the lens's surfaces, for
     ghost paths, the rim that stops a ray, edge hits and TIR (`traced_section`, `trace_lens_section`); blocks and read-only agent tools for the design steps (`lens_blocks`, `lens_agentic`);
@@ -123,7 +146,7 @@ pip install "ray-tracing-shapely-optiland[notebook]"   # with the inline noteboo
 pip install "ray-tracing-shapely-optiland[design]"     # with generated starting points (protolens, torch)
 ```
 
-Python 3.11 or newer, `ray_tracing_shapely` 0.7.1 or newer, Optiland 0.7.1 or newer. From a checkout:
+Python 3.11 or newer, `ray_tracing_shapely` 0.7.2 or newer, Optiland 0.7.1 or newer. From a checkout:
 `pip install -e ".[dev]"`.
 
 ## Citing

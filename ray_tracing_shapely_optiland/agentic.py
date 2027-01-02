@@ -486,11 +486,13 @@ TOOLS += COLLECTION_TOOLS      # the lens collection's tools (`lens_collection`)
 
 def register() -> bool:
     """
-    Add the 3D tools and the lens tools to the core's tool lists, once, and three
+    Add the 3D tools and the lens tools to the core's tool lists, once, and four
     flows to the flows that can be started by name, for the generic flow
     tools: ``compare_2d_3d`` (2D against 3D, ray by ray),
     ``compare_slice_3d`` (a rayfile's 2D slice against its records in 3D) and
-    ``lens_recipe`` (a lens by the common recipe, each decision recorded);
+    ``lens_recipe`` (a lens by the common recipe, each decision recorded) and
+    ``light_recipe`` (a nonimaging optic designed on the light, each decision
+    recorded);
     and lets the core's ``load_run_context`` load a run folder's
     ``nsq_events.sqlite`` (``load_nsq_context``). Call before the MCP server
     starts.
@@ -509,6 +511,7 @@ def register() -> bool:
     register_flow_kind("compare_2d_3d", "ray_tracing_shapely_optiland.comparison_flow:Compare2D3DFlow")
     register_flow_kind("compare_slice_3d", "ray_tracing_shapely_optiland.slice_comparison_flow:SliceCompareFlow")
     register_flow_kind("lens_recipe", "ray_tracing_shapely_optiland.lens_recipe:LensRecipeFlow")
+    register_flow_kind("light_recipe", "ray_tracing_shapely_optiland.light_recipe:LightRecipeFlow")
     present = {t["name"] for t in get_agentic_tools()}
     if all(fn.__name__ in present for fn, _, _ in TOOLS):
         return False

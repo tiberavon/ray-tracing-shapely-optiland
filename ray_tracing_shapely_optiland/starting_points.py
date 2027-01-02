@@ -30,11 +30,15 @@ It is an outside source, so it is compared with the constructions of
 - `rows_of(optic)` / `start_optic(start, spec)`: a candidate as prescription
   rows (JSON), and back as an `Optic` with the specification's pupil,
   fields and wavelengths, as the construction's lens has them.
-- `DesignSweepSpec`: a `flows.sweep` spec of three kinds of configuration:
+- `DesignSweepSpec`: a `flows.sweep` spec of four kinds of configuration:
   ``generate`` (the call), ``book`` (a construction by
-  `design_two_doublets`, from a recipe) and ``generated`` (a candidate,
-  optimised by `optimise_rms`). Each stores its spot, distortion, the
-  optimiser's evaluations and time, and the lens's rows.
+  `design_two_doublets`, from a recipe), ``generated`` (a candidate,
+  optimised by `optimise_rms`) and ``entries`` (published lenses of the
+  collection, scaled to a test, `measure_entry`). Each stores its spot,
+  distortion, the optimiser's evaluations and time, and the lens's rows; with
+  ``"accepted"`` in the configuration, the share of a gate's light the lens
+  accepts (`lens_radiometry.accepted_etendue`, `accepted_metrics`) beside
+  its spot, so a sweep can rank lenses by the light they take.
 
 `protolens` needs torch and downloads its weights on first use (cached); a
 call takes tens of seconds to minutes, so it runs through an executor. It is
@@ -76,13 +80,19 @@ def spec_to_dict(spec: Specification) -> Dict[str, Any]:
     d["quality"] = list(d["quality"])
     if not d["quality"]:
         del d["quality"]          # a specification without targets keeps the JSON it had
+    if d.get("gate") is None:
+        d.pop("gate", None)       # and one without a gate too
     return d
 
 
 def spec_from_dict(d: Dict[str, Any]) -> Specification:
     from ray_tracing_shapely_optiland.lens_design import QualityTarget  # noqa: PLC0415
+    gate = d.get("gate")
+    if gate is not None:
+        from ray_tracing_shapely.analysis.plane_light import Gate  # noqa: PLC0415
+        gate = Gate(**gate)
     return Specification(**{**d, "wavelengths_um": tuple(d["wavelengths_um"]),
-                            "quality": tuple(QualityTarget(**q) for q in d.get("quality", ()))})
+                            "quality": tuple(QualityTarget(**q) for q in d.get("quality", ())), "gate": gate})
 
 
 # --- a candidate ----------------------------------------------------------------------------------------------
@@ -274,11 +284,81 @@ def _measure(optic: Any, spec: Specification) -> Dict[str, Any]:
             "rows": [[_num(r), _num(t), list(m) if m else None] for r, t, m in rows], "stop": stop}
 
 
+def gate_for(spec: Specification, accepted: Optional[Dict[str, Any]] = None) -> Any:
+    """The gate an ``"accepted"`` configuration reads a lens against: its ``gate`` (a `Gate` as a dict), else the
+    specification's own gate, else the even telecentric gate the specification fills (radius f tan β, n sin θ
+    = 1 / (2 F))."""
+    from ray_tracing_shapely.analysis.plane_light import Gate  # noqa: PLC0415
+
+    g = (accepted or {}).get("gate")
+    if g is not None:
+        return Gate(**g)
+    if spec.gate is not None:
+        return spec.gate
+    return Gate(spec.focal_length * math.tan(math.radians(spec.half_field_deg)), 1.0 / (2.0 * spec.f_number))
+
+
+def accepted_metrics(optic: Any, gate: Any, half_field_deg: float, grid: int = 31) -> Dict[str, float]:
+    """`accepted_etendue`'s readings as sweep metrics: the share on the axis, as given, telecentric, with the best
+    field lens, that lens's tilt (per mm of gate height) and the telecentric edge over centre."""
+    from ray_tracing_shapely_optiland.lens_radiometry import accepted_etendue  # noqa: PLC0415
+
+    a = accepted_etendue(optic, gate, half_field_deg=half_field_deg, grid=grid)
+    return {"accepted_axis": float(a.shares[0]), "accepted_as_given": float(a.as_given),
+            "accepted_telecentric": float(a.telecentric), "accepted_field_lens": float(a.field_lens),
+            "accepted_tilt_per_mm": float(a.field_lens_tilt_per_mm),
+            "accepted_edge_over_centre": float(a.edge_over_centre)}
+
+
+def measure_entry(entry_id: str, spec: Specification, accepted: Optional[Dict[str, Any]] = None
+                  ) -> Dict[str, Any]:
+    """One published lens of the collection under a test ``spec``: its F-number set to the test's at its own
+    focal length, its fields' vignetting cleared, its RMS spot at 0, 0.7 and 1 of the test's field scaled to the
+    test's focal length (µm; NaN at a field where it loses a ray, `rms_spot`), and, with ``accepted``, the share of
+    the test's gate it accepts (`gate_for`, its lengths scaled to the lens's focal length). A lens that covers less
+    than the test's field, or does not trace, is refused, with the reason."""
+    from ray_tracing_shapely_optiland.lens_collection import open_entry  # noqa: PLC0415
+    from ray_tracing_shapely_optiland.lens_design import rms_spot  # noqa: PLC0415
+
+    try:
+        lens, entry = open_entry(entry_id)
+        op = lens.optic
+        f = abs(float(op.paraxial.f2()))
+        op.set_aperture(aperture_type="EPD", value=f / spec.f_number)
+        for fld in op.fields.fields:
+            fld.vx = fld.vy = 0.0
+        top = max(abs(float(x.y)) for x in op.fields.fields)
+        if top < spec.half_field_deg:
+            return {"id": entry_id, "refused": f"covers ±{top:.1f}° only"}
+        k = f / spec.focal_length
+        spots = [float(rms_spot(op, h * spec.half_field_deg / top)) * 1e3 / k for h in (0.0, 0.7, 1.0)]
+        out = {"id": entry_id, "title": entry.title, "kind": entry.kind, "focal_mm": f, "rms_um": spots,
+               "loses_rays": bool(any(math.isnan(v) for v in spots)), "refused": None}
+        if accepted is not None:
+            from ray_tracing_shapely.analysis.plane_light import Gate  # noqa: PLC0415
+
+            g = gate_for(spec, accepted)
+            gate = Gate(g.radius_mm * k, g.sin_cone, g.tilt_per_mm / k, g.n)
+            out["accepted"] = accepted_metrics(op, gate, float(accepted.get("half_field_deg", spec.half_field_deg)),
+                                               int(accepted.get("grid", 31)))
+        return out
+    except Exception as exc:  # noqa: BLE001 -- a lens that does not trace is reported, not fatal
+        return {"id": entry_id, "refused": f"{type(exc).__name__}: {exc}"[:160]}
+
+
 def design_job(inputs: Dict[str, Any], ctx: Any = None) -> Dict[str, Any]:
-    """One configuration of `DesignSweepSpec` (an executor's procedure): ``kind`` is "generate", "book" or
-    "generated"; see the class."""
+    """One configuration of `DesignSweepSpec` (an executor's procedure): ``kind`` is "generate", "book",
+    "generated" or "entries"; see the class."""
     kind = inputs["kind"]
     spec = spec_from_dict(inputs["spec"])
+    if kind == "entries":
+        t0 = time.perf_counter()
+        rows = []
+        for i, e in enumerate(inputs["entries"]):
+            if ctx is not None:
+                ctx.progress(i, len(inputs["entries"]), "lenses")
+            rows.append(measure_entry(e, spec, inputs.get("accepted")))
+        return {"rows": rows, "seconds": time.perf_counter() - t0}
     if kind == "generate":
         o = inputs.get("options", {})
         return generate(spec, **{**o, "object_distance": _unnum(o.get("object_distance", "inf"))}).to_dict()
@@ -309,6 +389,11 @@ def design_job(inputs: Dict[str, Any], ctx: Any = None) -> Dict[str, Any]:
     else:
         raise ValueError(f"unknown kind {kind!r}: generate, book or generated")
     out = _measure(optic, spec)
+    accepted = inputs.get("accepted")
+    if accepted is not None:
+        out["metrics"].update(accepted_metrics(optic, gate_for(spec, accepted),
+                                               float(accepted.get("half_field_deg", spec.half_field_deg)),
+                                               int(accepted.get("grid", 31))))
     out["metrics"].update({**work, "seconds": time.perf_counter() - t0,
                            "rms_1_before_um": before[2] * 1e3, "rms_0_before_um": before[0] * 1e3})
     return out
@@ -323,24 +408,34 @@ class DesignSweepSpec(SweepSpec):  # type: ignore[misc,valid-type]
     - ``"book"``, with ``"recipe"`` (``groups``: `TwoGroup`'s fields; ``glasses``, ``targets``, optional ``x0``,
       ``tie``, ``vignetting``, ``field_weights``, ``edges``, ``maxiter``): `design_two_doublets`;
     - ``"generated"``, with ``"start"`` (a `GeneratedStart` as a dict) and optional ``vignetting`` and
-      ``field_weights``: the candidate under the specification, optimised by `optimise_rms`.
-    The last two store the RMS spot at 0, 0.7 and 1 of the field before and after, the distortion, the
-    optimiser's evaluations and time, and the optimised lens's rows (the data).
+      ``field_weights``: the candidate under the specification, optimised by `optimise_rms`;
+    - ``"entries"``, with ``"entries"`` (collection ids): each published lens under the specification as a test
+      (`measure_entry`); the metrics are the counts (lenses, measured, refused, losing rays) and the time, the data
+      every lens's row. A batch is one job, so a collection runs in a few dozen jobs, not one per lens.
+    "book" and "generated" store the RMS spot at 0, 0.7 and 1 of the field before and after, the distortion, the
+    optimiser's evaluations and time, and the optimised lens's rows (the data). With ``"accepted"`` (optional
+    ``gate``, a `Gate` as a dict, ``half_field_deg``, ``grid``) every lens also gets `accepted_metrics` against
+    `gate_for`'s gate.
     """
 
     name = "lens_designs"
     seconds = {"generate": 90.0, "book": 150.0, "generated": 90.0}
+    #: A published lens under a test, its spot and accepted share: about half a second on one core.
+    entry_seconds = 1.0
     #: A book design with hard edges: the constrained solves take longer (900 s for the telephoto, here).
     hard_seconds = 1200.0
 
     def work_s(self, config: Dict[str, Any], executor_kind: str) -> float:
         if config["kind"] == "book" and config.get("recipe", {}).get("edges") == "hard":
             return self.hard_seconds
+        if config["kind"] == "entries":
+            return 10.0 + self.entry_seconds * len(config["entries"])
         return self.seconds[config["kind"]]
 
     def jobs(self, config: Dict[str, Any], folder: Path, executor_kind: str) -> List[Any]:
-        return [Job(PROCEDURE, dict(config), budget_s=self.work_s(config, executor_kind),
-                    label=f"{config['kind']} {config.get('lens', '')}")]
+        label = (f"entries {config['entries'][0]}…, {len(config['entries'])}" if config["kind"] == "entries"
+                 else f"{config['kind']} {config.get('lens', '')}")
+        return [Job(PROCEDURE, dict(config), budget_s=self.work_s(config, executor_kind), label=label)]
 
     def merge(self, config: Dict[str, Any], results: List[Dict[str, Any]]) -> Dict[str, Any]:
         r = results[0]
@@ -349,8 +444,15 @@ class DesignSweepSpec(SweepSpec):  # type: ignore[misc,valid-type]
             best = min((s["metrics"].get("rms_spot_um", math.inf) for s in starts), default=math.nan)
             return {"metrics": {"candidates": len(starts), "seconds": r["seconds"], "best_rms_um": best,
                                 "failed": int(r["error"] is not None)}, "curves": {}, "data": r}
+        if config["kind"] == "entries":
+            rows = r["rows"]
+            measured = [x for x in rows if x.get("refused") is None]
+            return {"metrics": {"lenses": len(rows), "measured": len(measured), "refused": len(rows) - len(measured),
+                                "losing_rays": sum(int(x["loses_rays"]) for x in measured),
+                                "seconds": r["seconds"]}, "curves": {}, "data": r}
         return {"metrics": r["metrics"], "curves": {}, "data": {"rows": r["rows"], "stop": r["stop"]}}
 
 
-__all__ = ["DOMAIN", "DesignSweepSpec", "GeneratedSet", "GeneratedStart", "design_job", "domain_notes", "generate",
-           "rows_of", "spec_from_dict", "spec_to_dict", "start_optic"]
+__all__ = ["DOMAIN", "DesignSweepSpec", "GeneratedSet", "GeneratedStart", "accepted_metrics", "design_job",
+           "domain_notes", "gate_for", "generate", "measure_entry", "rows_of", "spec_from_dict", "spec_to_dict",
+           "start_optic"]
